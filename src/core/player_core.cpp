@@ -795,9 +795,17 @@ PlayerCore::PlayerCore() {
 
     scheduler_.setIdleCallback([this] { onRenderIdle(); });
 
+    scheduler_.setFatalCallback([this](const char* worker_name) {
+        LOG_ERROR("[调度器][致命] 工作线程重启预算耗尽；线程=" << worker_name << "；动作=请求失败会话");
+        handleRuntimeFailure(ErrorCode::DecoderInitFailed,
+                             "scheduler worker restart budget exhausted",
+                             "scheduler restart budget exhausted",
+                             FailureRecoveryPolicy::FailSession);
+    });
+
     scheduler_.setControlSnapshotProvider([this] { return makeSchedulerControlSnapshot(); });
 
-    last_position_emit_tp_ = std::chrono::steady_clock::now();
+    last_position_emit_ms_.store(nowSteadyMs());
 
     resetDiagnostics();
 
@@ -2847,7 +2855,7 @@ bool PlayerCore::renderPausedFrameAtOrAfter(double target_seconds) {
 
         clock_.setVideoClock(frame_pts);
 
-        last_position_emit_tp_ = std::chrono::steady_clock::time_point{};
+        last_position_emit_ms_.store(0);
 
         emitPositionChanged(frame_pts);
 
@@ -3720,6 +3728,19 @@ bool PlayerCore::captureScreenshotFrame(const AVFrame* src) {
 
 
 
+    const int screenshot_width = screenshot_source->width;
+    const int screenshot_height = screenshot_source->height;
+    if (screenshot_width <= 0 || screenshot_height <= 0 ||
+        screenshot_width > std::numeric_limits<int>::max() / 3 ||
+        static_cast<size_t>(screenshot_width) >
+            std::numeric_limits<size_t>::max() / 3U / static_cast<size_t>(screenshot_height)) {
+        av_frame_free(&transferred_frame);
+        LOG_WARNING("[截图][尺寸校验] 截图失败；宽=" << screenshot_width << "；高=" << screenshot_height);
+        return false;
+    }
+    LOG_DEBUG("[截图][转换开始] 宽=" << screenshot_width << "；高=" << screenshot_height
+              << "；输入格式=" << static_cast<int>(src_format));
+
     SwsContext* screenshot_sws = sws_getContext(
 
         screenshot_source->width,
@@ -3758,7 +3779,7 @@ bool PlayerCore::captureScreenshotFrame(const AVFrame* src) {
 
 
 
-    std::vector<uint8_t> rgb(static_cast<size_t>(screenshot_source->width) * static_cast<size_t>(screenshot_source->height) * 3U);
+    std::vector<uint8_t> rgb(static_cast<size_t>(screenshot_width) * static_cast<size_t>(screenshot_height) * 3U);
 
     uint8_t* dst_data[4]{rgb.data(), nullptr, nullptr, nullptr};
 
@@ -3788,9 +3809,9 @@ bool PlayerCore::captureScreenshotFrame(const AVFrame* src) {
 
     }
 
-    if (converted_rows <= 0) {
+    if (converted_rows != screenshot_height) {
 
-        LOG_WARNING("Failed to convert frame for screenshot");
+        LOG_WARNING("[截图][转换完成] 转换不完整；实际行数=" << converted_rows << "；预期行数=" << screenshot_height);
 
         return false;
 
@@ -3860,13 +3881,15 @@ bool PlayerCore::captureScreenshotFrame(const AVFrame* src) {
 
 
 
-    output << "P6\n" << screenshot_source->width << ' ' << screenshot_source->height << "\n255\n";
+    LOG_DEBUG("[截图][写入开始] 路径=" << screenshot_path.string() << "；像素字节=" << rgb.size());
+    output << "P6\n" << screenshot_width << ' ' << screenshot_height << "\n255\n";
 
     output.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+    output.close();
 
     if (!output.good()) {
 
-        LOG_WARNING("Failed to write screenshot file: " << screenshot_path.string());
+        LOG_WARNING("[截图][写入完成] 结果=失败；路径=" << screenshot_path.string());
 
         return false;
 
@@ -3884,7 +3907,8 @@ bool PlayerCore::captureScreenshotFrame(const AVFrame* src) {
 
     }
 
-    LOG_INFO("Screenshot saved: " << screenshot_path.string());
+    LOG_INFO("[截图][写入完成] 结果=成功；路径=" << screenshot_path.string()
+             << "；宽=" << screenshot_width << "；高=" << screenshot_height << "；像素字节=" << rgb.size());
 
     return true;
 
@@ -7866,95 +7890,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
             }
 
-            const bool offthread_send_diag =
-
-                video_decoder_backend_ == decoder::DecoderBackend::Software &&
-
-                envFlagEnabled("MVP_SOFTWARE_VIDEO_SEND_OFFTHREAD");
-
-            if (offthread_send_diag) {
-
-                AVPacket* offthread_packet = av_packet_alloc();
-
-                if (!offthread_packet || av_packet_ref(offthread_packet, demux_packet.packet.get()) < 0) {
-
-                    if (offthread_packet) {
-
-                        av_packet_free(&offthread_packet);
-
-                    }
-
-                    LOG_WARNING("Failed to clone software video packet for offthread send probe");
-
-                    return handleRuntimeFailure(ErrorCode::DecoderInitFailed,
-                                                "failed to clone software video probe packet",
-                                                "software video probe clone failure",
-                                                FailureRecoveryPolicy::FailSession);
-
-                }
-
-
-
-                std::atomic<bool> send_completed{false};
-
-                std::atomic<int> send_ret_atomic{kVideoSendPacketRetNotSet};
-
-                std::thread send_thread([this, offthread_packet, &send_completed, &send_ret_atomic] {
-
-                    const int thread_ret = avcodec_send_packet(video_codec_ctx_, offthread_packet);
-
-                    send_ret_atomic.store(thread_ret);
-
-                    send_completed.store(true);
-
-                    AVPacket* packet_to_free = offthread_packet;
-
-                    av_packet_free(&packet_to_free);
-
-                });
-
-
-
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-
-                while (std::chrono::steady_clock::now() < deadline && !send_completed.load()) {
-
-                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-
-                }
-
-
-
-                if (send_completed.load()) {
-
-                    send_thread.join();
-
-                    ret = send_ret_atomic.load();
-
-                } else {
-
-                    LOG_WARNING("Offthread software video send_packet probe timed out after 500ms"
-
-                                << " pkt_q=" << video_packet_queue_->size()
-
-                                << " decode_ok=" << decode_video_ok_.load()
-
-                                << " pkt_deq=" << video_packet_dequeue_count_.load());
-
-                    send_thread.detach();
-
-                    return handleRuntimeFailure(ErrorCode::DecoderInitFailed,
-                                                "software video send probe timed out",
-                                                "software video send probe timeout",
-                                                FailureRecoveryPolicy::FailSession);
-
-                }
-
-            } else {
-
-                ret = avcodec_send_packet(video_codec_ctx_, demux_packet.packet.get());
-
-            }
+            ret = avcodec_send_packet(video_codec_ctx_, demux_packet.packet.get());
 
             video_send_packet_last_ret_.store(ret);
 
@@ -8656,17 +8592,23 @@ void PlayerCore::emitStateChanged(PlaybackState state) {
 
 void PlayerCore::emitPositionChanged(double position) {
 
-    const auto now = std::chrono::steady_clock::now();
+    const int64_t now_ms = nowSteadyMs();
 
     // Throttle position callbacks to avoid hammering the UI thread.
 
-    if (now - last_position_emit_tp_ < std::chrono::milliseconds(100)) {
+    int64_t last_ms = last_position_emit_ms_.load();
+
+    if (now_ms - last_ms < 100) {
 
         return;
 
     }
 
-    last_position_emit_tp_ = now;
+    if (!last_position_emit_ms_.compare_exchange_strong(last_ms, now_ms)) {
+
+        return;
+
+    }
 
 
 

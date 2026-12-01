@@ -1072,7 +1072,7 @@ private:
 
     std::vector<FrameCallback> frame_callbacks_;
 
-    std::chrono::steady_clock::time_point last_position_emit_tp_{};
+    std::atomic<int64_t> last_position_emit_ms_{0};
 
     std::atomic<uint64_t> demux_video_packets_{0};
 

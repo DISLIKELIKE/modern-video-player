@@ -2,8 +2,12 @@
 
 # Build directories
 build/
+build-*/
 cmake-build-*/
 out/
+tmp/
+logs/
+screenshots/
 
 # CMake
 CMakeCache.txt
@@ -58,6 +62,9 @@ external/
 
 # Logs
 *.log
+
+# Encrypted originals (must never be committed)
+encrypted-originals/
 
 # Dependencies
 *.pc

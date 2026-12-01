@@ -1,5 +1,17 @@
 ﻿cmake_minimum_required(VERSION 3.15)
 project(modern-video-player VERSION 1.0.0 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+option(MVP_BUILD_PLAYER "Build the player and its media dependencies" ON)
+include(CTest)
+add_subdirectory(cmake/abr)
+add_subdirectory(cmake/playlist)
+if(NOT MVP_BUILD_PLAYER)
+    message(STATUS "[基础库][配置完成] 构建播放列表与ABR；跳过播放器、媒体依赖和平台后端")
+    return()
+endif()
+
 if(WIN32)
     set(CMAKE_SYSTEM_VERSION "10.0.26100.0")
 endif()
@@ -387,7 +399,6 @@ include_directories(
 )
 
 set(MVP_PLAYER_SOURCES
-    src/main.cpp
     src/video_player.cpp
     src/demuxer.cpp
     src/display.cpp
@@ -395,7 +406,6 @@ set(MVP_PLAYER_SOURCES
     src/logger.cpp
     src/core/frame.cpp
     src/core/clock.cpp
-    src/core/frame_pool.cpp
     src/core/worker_thread.cpp
     src/core/scheduler.cpp
     src/core/playback_strategy.cpp
@@ -414,14 +424,12 @@ set(MVP_PLAYER_SOURCES
     src/subtitle/embedded_subtitle_loader.cpp
     src/subtitle/subtitle_font_registry.cpp
     src/subtitle/subtitle_timeline.cpp
-    src/playlist/playlist_manager.cpp
     src/config/settings_manager.cpp
     src/input/hotkey_manager.cpp
     src/media/format_support.cpp
     src/streaming/http_stream_downloader.cpp
     src/streaming/hls_manifest_parser.cpp
     src/streaming/dash_manifest_parser.cpp
-    src/streaming/adaptive_bitrate_selector.cpp
     src/ui/skin_engine.cpp
     src/plugin/plugin_manager.cpp
     src/filters/filter_registry.cpp
@@ -458,19 +466,66 @@ source_group(TREE "${CMAKE_SOURCE_DIR}" PREFIX "" FILES
     ${MVP_PLAYER_HEADERS}
 )
 
-if(WIN32 AND MVP_WIN32_RESOURCE)
-    list(APPEND MVP_PLAYER_SOURCES ${MVP_WIN32_RESOURCE})
-endif()
-
-add_executable(${PROJECT_NAME}
+add_library(mvp_core STATIC
     ${MVP_PLAYER_SOURCES}
     ${MVP_PLAYER_HEADERS}
 )
-target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_17)
+target_link_libraries(mvp_core PUBLIC MVP::playlist)
+target_link_libraries(mvp_core PUBLIC MVP::abr)
+target_include_directories(mvp_core PUBLIC
+    ${CMAKE_BINARY_DIR}/generated
+    ${CMAKE_SOURCE_DIR}/include
+    ${SDL2_INCLUDE_DIRS}
+    ${FFMPEG_INCLUDE_DIRS}
+    ${QUILL_INCLUDE_DIRS}
+    ${PLATFORM_EXTRA_INCLUDE_DIRS}
+)
+target_compile_features(mvp_core PUBLIC cxx_std_17)
+
+add_executable(${PROJECT_NAME}
+    src/main.cpp
+    src/app/playlist_inputs.cpp
+    src/app/subtitle_policy_text.cpp
+    src/diagnostics/diagnostic_support.cpp
+    src/diagnostics/probe_report.cpp
+    src/diagnostics/screenshot_check.cpp
+    src/diagnostics/streaming_checks.cpp
+    src/diagnostics/subtitle_checks.cpp
+    src/diagnostics/subtitle_timeline_checks.cpp
+)
+if(WIN32 AND MVP_WIN32_RESOURCE)
+    target_sources(${PROJECT_NAME} PRIVATE ${MVP_WIN32_RESOURCE})
+endif()
+target_link_libraries(${PROJECT_NAME} PRIVATE mvp_core)
+if(BUILD_TESTING)
+    add_test(NAME player_version COMMAND $<TARGET_FILE:${PROJECT_NAME}> --version)
+    set_tests_properties(player_version PROPERTIES
+        PASS_REGULAR_EXPRESSION "1\\.0\\.0" TIMEOUT 15)
+    add_test(NAME player_probe_baseline
+        COMMAND $<TARGET_FILE:${PROJECT_NAME}> --probe-file "${CMAKE_SOURCE_DIR}/juren-30s.mp4" --json)
+    set_tests_properties(player_probe_baseline PROPERTIES
+        PASS_REGULAR_EXPRESSION "\\\"overall\\\": \\\"PASS\\\"" TIMEOUT 30)
+    add_test(NAME player_playlist_flow
+        COMMAND $<TARGET_FILE:${PROJECT_NAME}>
+                --playlist-flow-check
+                "${CMAKE_SOURCE_DIR}/juren-30s.mp4"
+                "${CMAKE_SOURCE_DIR}/juren-30s.mp4"
+                "${CMAKE_SOURCE_DIR}/juren-30s.mp4"
+                "${CMAKE_SOURCE_DIR}/juren-30s.mp4"
+                "${CMAKE_SOURCE_DIR}/juren-30s.mp4")
+    set_tests_properties(player_playlist_flow PROPERTIES
+        PASS_REGULAR_EXPRESSION "playlist-flow-check\\.result=PASS" TIMEOUT 60)
+    add_test(NAME player_probe_missing_audio
+        COMMAND $<TARGET_FILE:${PROJECT_NAME}> --probe-file "${CMAKE_SOURCE_DIR}/samples/source/base_h264_aac.mp4" --json)
+    set_tests_properties(player_probe_missing_audio PROPERTIES
+        PASS_REGULAR_EXPRESSION "\"audio\": \\{[^}]*\"stream\": -1,"
+        TIMEOUT 30)
+endif()
 if(MSVC)
+    target_compile_options(mvp_core PRIVATE /utf-8 /external:anglebrackets /external:W0)
     target_compile_options(${PROJECT_NAME} PRIVATE /utf-8 /external:anglebrackets /external:W0)
 endif()
-target_compile_definitions(${PROJECT_NAME} PRIVATE
+target_compile_definitions(mvp_core PUBLIC
     MVP_HAVE_SOFTWARE_SDL_RENDERER=${MVP_HAVE_SOFTWARE_SDL_RENDERER}
     MVP_HAVE_OPENGL_RENDERER=${MVP_HAVE_OPENGL_RENDERER}
     MVP_HAVE_D3D11_RENDERER=${MVP_HAVE_D3D11_RENDERER}
@@ -528,7 +583,7 @@ if(WIN32)
     if(MVP_ENABLE_OPENGL_RENDERER)
         list(APPEND MVP_WIN32_EXTRA_LIBS opengl32)
     endif()
-    target_link_libraries(${PROJECT_NAME}
+    target_link_libraries(mvp_core PUBLIC
         ${SDL2_LIBRARIES}
         ${FFMPEG_LIBRARIES}
         ${QUILL_LIBRARIES}
@@ -559,7 +614,7 @@ else()
     if(MVP_ENABLE_OPENGL_RENDERER)
         list(APPEND MVP_UNIX_EXTRA_LIBS OpenGL::GL)
     endif()
-    target_link_libraries(${PROJECT_NAME}
+    target_link_libraries(mvp_core PUBLIC
         ${SDL2_LIBRARIES}
         ${FFMPEG_LIBRARIES}
         ${QUILL_LIBRARIES}
@@ -617,8 +672,8 @@ endif()
 set(CPACK_VERBATIM_VARIABLES YES)
 
 if(QUILL_FOUND)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE USE_QUILL_LOGGING)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE QUILL_DISABLE_ASSERTIONS)
+    target_compile_definitions(mvp_core PUBLIC USE_QUILL_LOGGING)
+    target_compile_definitions(mvp_core PUBLIC QUILL_DISABLE_ASSERTIONS)
     file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/logs")
     message(STATUS "Quill: enabled")
 else()
@@ -626,12 +681,13 @@ else()
 endif()
 
 if(DEBUG_MODE)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE DEBUG_MODE)
+    target_compile_definitions(mvp_core PUBLIC DEBUG_MODE)
     message(STATUS "Debug mode: ON")
 else()
     message(STATUS "Debug mode: OFF")
 endif()
 
+message(STATUS "[构建架构][P1a] 业务目标=mvp_core；入口目标=${PROJECT_NAME}；资源与运行时部署归属=入口目标")
 message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "C++ standard: ${CMAKE_CXX_STANDARD}")
 message(STATUS "Version: ${MVP_VERSION_SEMVER}")

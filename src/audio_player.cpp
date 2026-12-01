@@ -266,11 +266,12 @@ void AudioPlayer::play(const std::vector<uint8_t>& data, double pts) {
         return;
     }
 
+    AudioChunk chunk;
+    chunk.data = data;
+    chunk.offset = 0;
+
     {
         std::lock_guard<std::mutex> lock(queue_mutex_);
-        AudioChunk chunk;
-        chunk.data = data;
-        chunk.offset = 0;
         chunk.pts = pts;
 
         if (chunk.pts < 0.0) {
@@ -288,7 +289,9 @@ void AudioPlayer::play(const std::vector<uint8_t>& data, double pts) {
         queued_bytes_.fetch_add(data.size());
     }
 
-    SDL_PauseAudioDevice(audio_device_, 0);
+    if (!paused_.load()) {
+        SDL_PauseAudioDevice(audio_device_, 0);
+    }
 }
 
 void AudioPlayer::pause() {

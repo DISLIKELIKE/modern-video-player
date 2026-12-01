@@ -1,7 +1,21 @@
 ﻿#include "config/settings_manager.h"
 
+#include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <fstream>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#include "logger.h"
 
 namespace vp::config {
 
@@ -33,7 +47,14 @@ bool SettingsManager::loadIni(const std::string& file_path) {
     loaded_path_ = file_path;
 
     std::string line;
+    bool first_line = true;
     while (std::getline(input, line)) {
+        if (first_line) {
+            first_line = false;
+            if (line.size() >= 3 && line.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+                line.erase(0, 3);
+            }
+        }
         std::string trimmed = trimCopy(line);
         if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';') {
             continue;
@@ -52,15 +73,45 @@ bool SettingsManager::loadIni(const std::string& file_path) {
     return true;
 }
 
-/// 将内存中的键值对按 `key=value` 形式写回磁盘。
+/// 将内存中的键值对按键排序写入临时文件，再原子替换目标文件。
 bool SettingsManager::saveIni(const std::string& file_path) const {
-    std::ofstream output(file_path, std::ios::trunc);
-    if (!output.good()) {
-        return false;
+    const std::filesystem::path target(file_path);
+    const std::filesystem::path temp(target.string() + ".tmp");
+    std::error_code ec;
+
+    std::vector<std::pair<std::string, std::string>> sorted(values_.begin(), values_.end());
+    std::sort(sorted.begin(), sorted.end());
+
+    {
+        std::ofstream output(temp, std::ios::trunc);
+        if (!output.good()) {
+            LOG_WARNING("[配置][保存] 失败；路径=" << file_path << "；原因=无法打开临时文件");
+            return false;
+        }
+        for (const auto& [key, value] : sorted) {
+            output << key << "=" << value << "\n";
+        }
+        output.flush();
+        if (!output.good()) {
+            output.close();
+            std::filesystem::remove(temp, ec);
+            LOG_WARNING("[配置][保存] 失败；路径=" << file_path << "；原因=写入临时文件失败");
+            return false;
+        }
     }
 
-    for (const auto& [key, value] : values_) {
-        output << key << "=" << value << "\n";
+#if defined(_WIN32)
+    const bool replaced = MoveFileExW(temp.wstring().c_str(),
+                                      target.wstring().c_str(),
+                                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    std::filesystem::rename(temp, target, ec);
+    const bool replaced = !ec;
+#endif
+    if (!replaced) {
+        std::filesystem::remove(temp, ec);
+        LOG_WARNING("[配置][保存] 失败；路径=" << file_path << "；原因=替换目标文件失败");
+        return false;
     }
     return true;
 }

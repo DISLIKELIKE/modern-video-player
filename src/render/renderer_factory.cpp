@@ -17,6 +17,54 @@
 
 namespace vp::render {
 
+namespace {
+
+template <typename Renderer>
+VideoRendererPtr createRenderer() {
+    return std::make_unique<Renderer>();
+}
+
+struct RendererDescriptor {
+    VideoRendererType type;
+    const char* name;
+    VideoRendererPtr (*create)();
+};
+
+const RendererDescriptor renderer_descriptors[]{
+    {VideoRendererType::Auto, "Auto", nullptr},
+#if defined(MVP_HAVE_SOFTWARE_SDL_RENDERER) && MVP_HAVE_SOFTWARE_SDL_RENDERER
+    {VideoRendererType::SoftwareSDL, "SoftwareSDL", &createRenderer<SdlVideoRenderer>},
+#else
+    {VideoRendererType::SoftwareSDL, "SoftwareSDL", nullptr},
+#endif
+#if defined(MVP_HAVE_D3D11_RENDERER) && MVP_HAVE_D3D11_RENDERER
+    {VideoRendererType::D3D11, "D3D11", &createRenderer<D3D11VideoRenderer>},
+#else
+    {VideoRendererType::D3D11, "D3D11", nullptr},
+#endif
+#if defined(MVP_HAVE_OPENGL_RENDERER) && MVP_HAVE_OPENGL_RENDERER
+    {VideoRendererType::OpenGL, "OpenGL", &createRenderer<OpenGLVideoRenderer>},
+#else
+    {VideoRendererType::OpenGL, "OpenGL", nullptr},
+#endif
+#if defined(MVP_HAVE_VULKAN_RENDERER) && MVP_HAVE_VULKAN_RENDERER
+    {VideoRendererType::Vulkan, "Vulkan", &createRenderer<VulkanVideoRenderer>},
+#else
+    {VideoRendererType::Vulkan, "Vulkan", nullptr},
+#endif
+};
+
+const RendererDescriptor* findDescriptor(VideoRendererType type) {
+    for (const auto& descriptor : renderer_descriptors) {
+        if (descriptor.type == type) {
+            return &descriptor;
+        }
+    }
+    return nullptr;
+}
+
+}
+
 bool RendererFactory::isSupported(VideoRendererType type, const platform::PlatformCapabilities& capabilities) {
     return std::any_of(capabilities.renderer_support.begin(),
                        capabilities.renderer_support.end(),
@@ -26,20 +74,8 @@ bool RendererFactory::isSupported(VideoRendererType type, const platform::Platfo
 }
 
 const char* RendererFactory::rendererName(VideoRendererType type) {
-    switch (type) {
-    case VideoRendererType::Auto:
-        return "Auto";
-    case VideoRendererType::SoftwareSDL:
-        return "SoftwareSDL";
-    case VideoRendererType::D3D11:
-        return "D3D11";
-    case VideoRendererType::OpenGL:
-        return "OpenGL";
-    case VideoRendererType::Vulkan:
-        return "Vulkan";
-    default:
-        return "Unknown";
-    }
+    const auto* descriptor = findDescriptor(type);
+    return descriptor ? descriptor->name : "Unknown";
 }
 
 VideoRendererPtr RendererFactory::create(VideoRendererType type) {
@@ -48,35 +84,8 @@ VideoRendererPtr RendererFactory::create(VideoRendererType type) {
         final_type = VideoRendererType::SoftwareSDL;
     }
 
-    switch (final_type) {
-    case VideoRendererType::SoftwareSDL:
-#if defined(MVP_HAVE_SOFTWARE_SDL_RENDERER) && MVP_HAVE_SOFTWARE_SDL_RENDERER
-        return std::make_unique<SdlVideoRenderer>();
-#else
-        return nullptr;
-#endif
-    case VideoRendererType::D3D11:
-#if defined(MVP_HAVE_D3D11_RENDERER) && MVP_HAVE_D3D11_RENDERER
-        return std::make_unique<D3D11VideoRenderer>();
-#else
-        return nullptr;
-#endif
-    case VideoRendererType::OpenGL:
-#if defined(MVP_HAVE_OPENGL_RENDERER) && MVP_HAVE_OPENGL_RENDERER
-        return std::make_unique<OpenGLVideoRenderer>();
-#else
-        return nullptr;
-#endif
-    case VideoRendererType::Vulkan:
-#if defined(MVP_HAVE_VULKAN_RENDERER) && MVP_HAVE_VULKAN_RENDERER
-        return std::make_unique<VulkanVideoRenderer>();
-#else
-        return nullptr;
-#endif
-    case VideoRendererType::Auto:
-    default:
-        return nullptr;
-    }
+        const auto* descriptor = findDescriptor(final_type);
+        return descriptor && descriptor->create ? descriptor->create() : nullptr;
 }
 
 }  // namespace vp::render

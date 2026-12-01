@@ -4,6 +4,7 @@
 
 **解读列表**
 1. `PLAYBACK_MAIN_PATH.md`：播放主链路解读（第一版）
+2. `PROJECT_LAYERED_EXPLANATION.md`：项目分层讲解、技术选型、设计模式与难点总结
 
 **建议阅读顺序**
 1. `README_ZH.md`

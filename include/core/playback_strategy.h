@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <optional>
 #include <vector>
 
 #include "decoder/decoder_capability.h"
@@ -13,6 +14,8 @@ namespace vp::core {
 struct PlaybackPreferences {
     bool prefer_hardware_decode{true};
     render::VideoRendererType preferred_renderer{render::VideoRendererType::Auto};
+    std::optional<render::VideoRendererType> renderer_override;
+    std::optional<std::string> d3d11_driver_hint;
 };
 
 struct PlaybackOpenRequest {

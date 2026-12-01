@@ -1,0 +1,9 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/MVPPlaylistTargets.cmake")
+set(MVP_playlist_FOUND TRUE)
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/MVPABRTargets.cmake")
+	include("${CMAKE_CURRENT_LIST_DIR}/MVPABRTargets.cmake")
+	set(MVP_abr_FOUND TRUE)
+endif()
+check_required_components(MVP)
