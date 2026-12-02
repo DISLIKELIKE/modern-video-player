@@ -225,3 +225,25 @@
   2. 中文输入法下按 Q 不退出，需切英文。热键按 SDL_KEYDOWN 的 keysym.sym 查表，输入法激活时按键被 IME 接管，
      sym 不是 'q'。渲染器输入代码本批未修改（git diff 为空），属既有行为。
   两项均为行为修复，超出“行为不变”范围，待用户确认方案后实施。
+  2026-12-02 用户确认：Ctrl+C 按“信号置标记 + 主循环检查后走正常退出（保存设置）”实施；输入法问题采用方案 A（关闭窗口文本输入）。
+  本批尚未实施，细则见桌面交接文档 HANDOFF-modern-video-player-2026-12-02.md 第 5 节。
+
+## 解密与提交记录（2026-12-02）
+
+- 扫描范围：`git diff --name-only` + 未跟踪文件，共 38 项；其中 `doc.7z`、`SESSION_HANDOFF.txt` 按约定不提交，
+  实际待提交 36 项（33 个源文件/头文件 + .gitignore + CMakeLists.txt + 本回溯文档）。
+- 加密判定：仅按磁盘头 `%TSD-Header-###%`。加密文件 33 个；`.gitignore`、`CMakeLists.txt`、
+  本回溯文档 3 个原为明文。
+- 解密通道（验证逐字节往返一致，保留 CRLF）：`git hash-object -w --no-filters <file>` 取明文 blob →
+  `git cat-file -p <hash>` 重定向到 `tmp/decrypt/<扁平名>.txt` → `git hash-object --no-filters <txt>` 校验哈希相等 →
+  复制密文到 `encrypted-originals/<原路径>/<原文件名>` 并确认备份头仍为封装态 → 删除原文件 → `Move-Item` 落位 →
+  复查落盘头非封装且哈希不变。
+- 结果：33/33 成功，失败 0。逐目录：`include/app` 3、`include/diagnostics` 12、`include/platform` 1、`src/app` 4、
+  `src/diagnostics` 10、`src/main.cpp` 1、`src/platform` 1、`tests` 1。
+- 提交前复查：暂存 blob 共 36 个，首行均非 `%TSD-Header-###%`，无封装态进入提交；
+  `git diff --stat` 解密前后一致，说明内容未被改写。
+- 解密后验证：Debug/Release 构建 0 错误（Debug C4702 仍 79、Release 0）；回归 Debug `SIGNATURE IDENTICAL`；
+  Release 首次出现 `forced-failsession-check` 报告行被异步日志插入中间的抖动（1141 行伪差异），重跑即
+  `SIGNATURE IDENTICAL`，判定为既有日志并发抖动，非代码差异。
+- 提交：`817495a 精简诊断与应用入口：拆分诊断模块、新增应用层库和播放流程模块`，已推送 `origin/main`
+  （`01d4d6d..817495a`）。未提交：`doc.7z`、`SESSION_HANDOFF.txt`、`encrypted-originals/`、构建产物与日志。
