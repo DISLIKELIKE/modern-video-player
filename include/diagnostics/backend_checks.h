@@ -15,5 +15,7 @@ bool runVulkanDiagnostics();
 bool runOpenGLDiagnostics();
 bool runOpenGLOutputColorCheck(const std::string& media_file, const std::string& lut_file, int sample_ms = 1200);
 bool runOpenGLOutputColorIccCheck(const std::string& media_file, int sample_ms = 1200);
+// Forces a non-D3D11 driver hint and expects playback to fall back to SoftwareSDL.
+bool runRendererFallbackCheck(const std::string& media_file);
 
 }  // namespace vp::diagnostics

@@ -28,6 +28,18 @@ Makefile
 *.exe
 *.out
 *.app
+*.pdb
+*.ilk
+*.idb
+*.ipch
+*.tlog
+Testing/
+
+# Temporary files
+temp/
+*.tmp
+*.temp
+*.bak
 
 # External libraries (Windows)
 external/

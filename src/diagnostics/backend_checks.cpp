@@ -436,4 +436,53 @@ bool runOpenGLDiagnostics() {
 #endif
 }
 
+bool runRendererFallbackCheck(const std::string& media_file) {
+    const std::string p = "renderer-fallback-check";
+    std::error_code ec;
+    const std::filesystem::path media_path(media_file);
+    if (!std::filesystem::exists(media_path, ec) || ec ||
+        !std::filesystem::is_regular_file(media_path, ec) || ec) {
+        std::cout << p << ".path=" << media_file << std::endl;
+        std::cout << p << ".open_ok=false" << std::endl;
+        std::cout << p << ".renderer_backend=None" << std::endl;
+        std::cout << p << ".decoder_backend=Unknown" << std::endl;
+        std::cout << p << ".entered_playback_loop=false" << std::endl;
+        std::cout << p << ".fallback_to_sdl=false" << std::endl;
+        std::cout << p << ".result=FAIL" << std::endl;
+        return false;
+    }
+
+    ScopedEnvOverride force_non_d3d11_driver("MVP_D3D11_DRIVER_HINT", "software");
+
+    bool open_ok = false;
+    bool entered_playback_loop = false;
+    std::string renderer_backend{"None"};
+    std::string decoder_backend{"Unknown"};
+    {
+        VideoPlayer player;
+        player.setPreferHardwareDecode(true);
+        open_ok = player.open(media_file);
+        renderer_backend = player.videoRendererBackendName();
+        decoder_backend = player.videoDecoderBackendName();
+        if (open_ok) {
+            player.play();
+            entered_playback_loop = pumpPlayerForDuration(player, std::chrono::milliseconds(500));
+            player.stop();
+            player.close();
+        }
+    }
+
+    const bool fallback_to_sdl = renderer_backend == "SoftwareSDL";
+    const bool result = open_ok && fallback_to_sdl;
+
+    std::cout << p << ".path=" << media_file << std::endl;
+    std::cout << p << ".open_ok=" << boolText(open_ok) << std::endl;
+    std::cout << p << ".renderer_backend=" << renderer_backend << std::endl;
+    std::cout << p << ".decoder_backend=" << decoder_backend << std::endl;
+    std::cout << p << ".entered_playback_loop=" << boolText(entered_playback_loop) << std::endl;
+    std::cout << p << ".fallback_to_sdl=" << boolText(fallback_to_sdl) << std::endl;
+    std::cout << p << ".result=" << (result ? "PASS" : "FAIL") << std::endl;
+    return result;
+}
+
 }  // namespace vp::diagnostics

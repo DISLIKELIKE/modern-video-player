@@ -412,6 +412,7 @@ set(MVP_PLAYER_SOURCES
     src/core/player_core.cpp
     src/platform/platform_capabilities.cpp
     src/platform/hw_device_factory.cpp
+    src/platform/scoped_env_override.cpp
     src/render/renderer_factory.cpp
     src/render/output_color_profile.cpp
     src/audio/audio_equalizer.cpp
@@ -482,13 +483,36 @@ target_include_directories(mvp_core PUBLIC
 )
 target_compile_features(mvp_core PUBLIC cxx_std_17)
 
-add_executable(${PROJECT_NAME}
-    src/main.cpp
+# Application layer (CLI, settings, playlist inputs, playback loop); must not depend on diagnostics.
+add_library(mvp_app STATIC
+    src/app/app_settings.cpp
+    src/app/ascii_text.h
+    src/app/cli_args.cpp
+    src/app/playback_application.cpp
     src/app/playlist_inputs.cpp
     src/app/subtitle_policy_text.cpp
+)
+target_link_libraries(mvp_app PUBLIC mvp_core)
+if(MSVC)
+    target_compile_options(mvp_app PRIVATE /utf-8 /external:anglebrackets /external:W0)
+endif()
+
+add_executable(${PROJECT_NAME}
+    src/main.cpp
+    src/diagnostics/backend_checks.cpp
+    src/diagnostics/backend_session.cpp
     src/diagnostics/diagnostic_support.cpp
+    src/diagnostics/interaction_checks.cpp
+    src/diagnostics/linux_checks.cpp
+    src/diagnostics/output_color_checks.cpp
+    src/diagnostics/performance_checks.cpp
+    src/diagnostics/playback_checks.cpp
+    src/diagnostics/plugin_check.cpp
     src/diagnostics/probe_report.cpp
     src/diagnostics/screenshot_check.cpp
+    src/diagnostics/serial_checks.cpp
+    src/diagnostics/settings_checks.cpp
+    src/diagnostics/software_decode_checks.cpp
     src/diagnostics/streaming_checks.cpp
     src/diagnostics/subtitle_checks.cpp
     src/diagnostics/subtitle_timeline_checks.cpp
@@ -496,8 +520,15 @@ add_executable(${PROJECT_NAME}
 if(WIN32 AND MVP_WIN32_RESOURCE)
     target_sources(${PROJECT_NAME} PRIVATE ${MVP_WIN32_RESOURCE})
 endif()
-target_link_libraries(${PROJECT_NAME} PRIVATE mvp_core)
+target_link_libraries(${PROJECT_NAME} PRIVATE mvp_app)
 if(BUILD_TESTING)
+    add_executable(mvp_cli_args_tests tests/cli_args_tests.cpp)
+    target_link_libraries(mvp_cli_args_tests PRIVATE mvp_app)
+    if(MSVC)
+        target_compile_options(mvp_cli_args_tests PRIVATE /utf-8 /external:anglebrackets /external:W0)
+    endif()
+    add_test(NAME app_cli_args COMMAND mvp_cli_args_tests)
+    set_tests_properties(app_cli_args PROPERTIES TIMEOUT 15)
     add_test(NAME player_version COMMAND $<TARGET_FILE:${PROJECT_NAME}> --version)
     set_tests_properties(player_version PROPERTIES
         PASS_REGULAR_EXPRESSION "1\\.0\\.0" TIMEOUT 15)

@@ -34,6 +34,80 @@
   sync/style/bitmap/stress 迁入 src/diagnostics/subtitle_timeline_checks.cpp（两个位图检查共用
   validateBitmapTimeline；合成位图用 makeSolidBitmap/makeSyntheticBitmapItem 去重）；
   policy/live-packet/ownership/attachment/directwrite 迁入 src/diagnostics/subtitle_checks.cpp。
+- T10 后端诊断（2026-12-01 收口）：D3D11/HDR/Vulkan/OpenGL 诊断与 printD3D11RuntimeHdrState 由
+  src/diagnostics/backend_checks.cpp 提供；OpenGL 输出色彩 LUT/ICC 检查由 src/diagnostics/output_color_checks.cpp 提供，
+  公共声明在 include/diagnostics/backend_checks.h。两个新源加入 CMakeLists.txt 的可执行目标源列表。
+  删除 main.cpp 中的重复实现：formatHexUint32、printD3D11FormatSupport、printD3D11HdrOutputSnapshot、
+  printD3D11RuntimeHdrState（含前置声明及非 D3D11 空实现）、rendererCandidateChainToString（仅 Vulkan 诊断调用）、
+  6 个 run* 函数，以及 main.cpp 中已无用的 D3D11/OpenGL 渲染器头文件与 MVP_VULKAN_DEPENDENCY_SOURCE 兜底宏。
+  性能诊断继续调用 printD3D11RuntimeHdrState（经 backend_checks.h），保留非 D3D11 空实现。
+  新实现与原实现的非逐字差异：三处局部 pump_for lambda 改用已有 pumpPlayerForDuration（循环条件、10ms 间隔一致）；
+  两个 OpenGL 色彩检查共享 sampleOpenGLPlayback 与 printOutputColorFields；Vulkan 回退目标遍历改为 std::next 写法（等价）；
+  布尔输出统一为 boolText。ScopedEnvOverride 的作用域与创建顺序均覆盖 VideoPlayer 的整个生命周期，与原实现一致。
+  main.cpp 由约 8.4 千行（编辑器通道）减少约 590 行。
+- T11 性能/子进程诊断（2026-12-01）：
+  - src/diagnostics/backend_session.cpp + include/diagnostics/backend_session.h：BackendSessionResult、
+    runBackendSessionSubprocess、runWindowsBackendSessionCheckAndExit、runWindowsBackendPlaybackCheck；
+    trimWhitespace/stripWrappingQuotes/parseBoolText/quoteCommandArg/parseBackendSessionOutput 为文件内部函数。
+    子进程启动、120s 超时、退出码 124、临时日志删除逻辑未改；非 Windows 分支的 command 字符串改为只在 #else 内构造。
+    hard/soft 会话字段打印合并为 printSessionFields（顺序不变）；子进程 600ms 循环改用 pumpPlayerForDuration。
+  - src/diagnostics/performance_checks.cpp + include/diagnostics/performance_checks.h：runPerformanceLogCheck、run1080p60Check、
+    run4kPlaybackCheck、runHighBitrateCheck、runLongPlaybackCheck。四个播放窗口检查共用 samplePlaybackWindow、
+    printPlaybackWindowFields（open_ok → demux_queue_drop_packets 的公共输出段）、printInvalidSample、probeDurationCovers；
+    各自的阈值（1080p60:1.0/0.8、4K:0.8/0.75、高码率:1.0/0.8、长播放:2.0/0.85）与判定条件保持不变。
+  - main.cpp 删除上述实现，减少约 1.5 千行（编辑器通道，含机械空行）；CMake 加入两个新源。
+  - 计划中“先迁 probe_report”一步已在 T7 完成，本次未重做。
+- T12a Linux 与软解诊断（2026-12-01）：
+  - src/diagnostics/linux_checks.cpp + include/diagnostics/linux_checks.h：5 个 Linux 检查与 collectSdlAudioDrivers（文件内部）。
+    保留各函数开头的 `#if !defined(__linux__) ... return false; #endif` 结构；非 Linux 报告、输入校验、播放采样、
+    运行时转换判定合并为 printNonLinuxReport/rejectInvalidInput/sampleBackendPlayback/runtimeTransitionsClean。
+    linux-software-audio-check 需在 close 前读取 SDL_GetCurrentAudioDriver，保留独立播放流程；音频后端 smoke 逻辑未改。
+  - src/diagnostics/software_decode_checks.cpp + include/diagnostics/software_decode_checks.h：两个 [[noreturn]] 软解检查。
+    两份 flush_and_exit lambda 合并为文件内 flushAndExit；envFlagEnabled 改为文件内函数；采样循环改用 pumpPlayerForDuration。
+    send-probe 的线程结构未改：超时时 send_thread.detach()，该线程仍引用 codec_ctx/packet 及栈上原子量，
+    依赖紧随其后的 TerminateProcess/_Exit 结束进程以避免悬挂访问（已加一行注释说明）。
+    并发查阅：LLFC-Concurrency/90-AI检索入口.md、01-线程基础.md「分离与生命周期」「参数与寿命的失败交错」：
+    detach 后线程访问已结束寿命的局部数据存在风险。本次仅迁移且进程立即终止，未改动；结构性整改不在本批范围，列入遗留风险。
+  - main.cpp 删除上述实现；CMake 加入两个新源。
+- T12b 播放行为诊断（2026-12-01，分三批）：
+  - playback_checks：chapter-nav、ab-repeat、frame-step、delay-adjust、numeric-seek、playlist-flow（含 joinIndexList）。
+  - serial_checks：seek-burst/paused-seek/close-reopen 串行检查、serial-failsession 组合检查、forced-failsession。
+  - interaction_checks：interaction-freeze、core-playback-behavior、ui-interaction；SDL 事件注入 lambda（两处重复）合并为文件内函数，
+    路径归一化与“无新增失败会话/非法转换”判定抽为 normalizeComparablePath/runtimeStable。
+  - plugin_check：plugin-check。
+  - 拆分理由：按变化原因（播放命令、时间线序列号、输入注入、插件）分文件，单文件均远低于 1500 行参考上限。
+  - 共同做法：局部 pump_for lambda 改用 pumpPlayerForDuration；文件存在性校验合并；输出键名、顺序、判定条件与阈值不变。
+  - main.cpp 仅剩 runSettingsPersistenceCheck（依赖 AppSettings，按计划在 T13 迁入 settings_checks）与
+    runRendererFallbackCheck（计划未列入 T10–T12，留待 T13 一并评估）两个诊断。
+- T13 CLI 与应用配置（2026-12-01）：
+  - 新增静态库 mvp_app（app_settings、cli_args、playlist_inputs、subtitle_policy_text），链接 mvp_core；
+    可执行文件改为链接 mvp_app。mvp_app 不依赖 diagnostics：小写转换与整数解析放在私有头 src/app/ascii_text.h
+    （语义与 diagnostics::toLower/tryParseInt 一致），避免应用层反向依赖诊断层。
+  - include/app/cli_args.h + src/app/cli_args.cpp：PlaybackCliArgs、parsePlaybackCliArgs。各选项“重复→缺值→非法值”
+    的判定顺序与错误文本不变；重复/缺值文本由 reject_duplicate/take_value 统一生成，两组 HDR 模式与两组文件路径选项合并处理。
+  - include/app/app_settings.h + src/app/app_settings.cpp：AppSettings、rendererTypeName/ConfigName、parseRendererTypeConfigValue、
+    loadAppSettings、saveAppSettings（12 参数签名按计划不改）、detectAutoSubtitlePath；热键加载/同步为文件内部函数。
+    字幕策略文本函数在 T8 已位于 app/subtitle_policy_text，未再迁移。
+  - diagnostics/settings_checks：runSettingsPersistenceCheck（按计划选 settings_checks.cpp）。
+  - runRendererFallbackCheck 迁入 diagnostics/backend_checks（职责为渲染后端选择）；原仅调用一次的 run_session lambda 展开，
+    500ms 循环改用 pumpPlayerForDuration。
+  - 新增 tests/cli_args_tests.cpp（CTest app_cli_args，链接 mvp_app）：计划表 9 例 + HDR 非法模式、--opengl-auto-icc 重复、
+    --opengl-3dlut 缺值共 12 例；计划表中所有期望错误文本与源码一致，无差异需记录。
+  - main.cpp 已无任何诊断实现，剩 idle 窗口/交互输入、能力矩阵打印、usage、main 分发与播放循环（T14 范围）。
+  - 过程问题（T13）：首次编辑 CMakeLists.txt（UTF-8 BOM）时替换落在错误偏移、文件内容被串位，配置阶段报
+    “Flow control statements are not properly nested”。已按原内容修复，并用 git diff 确认仅含预期改动；main.cpp 同时复核未受影响。
+- T14 播放主循环拆分（2026-12-01）：
+  - include/app/playback_application.h + src/app/playback_application.cpp（加入 mvp_app）：接口按计划固定为
+    `int runPlaybackApplication(int argc, char* argv[], const PlaybackCliArgs& cli_args)`；argc/argv 当前未使用（[[maybe_unused]]）。
+    迁入 tryResolveInteractiveMediaInput、createIdleRendererWindow、waitForIdlePlaylistSelection、g_player、signalHandler、
+    signal(SIGINT/SIGTERM) 注册，以及原 main() 自 Logger::init 至返回的全部流程；执行顺序、日志文本、退出码分支逐字保留。
+  - main() 现仅含：版本分发、诊断分发链、parsePlaybackCliArgs 与错误处理、`return vp::app::runPlaybackApplication(...)`。
+    main.cpp 磁盘大小约 61KB → 45KB。
+  - 依赖方向：播放流程需要 ScopedEnvOverride（CLI 色彩覆盖通过进程环境变量传给渲染器）。为保持 mvp_app 不依赖
+    diagnostics，将其唯一实现移至 include/platform/scoped_env_override.h + src/platform/scoped_env_override.cpp（加入 mvp_core），
+    diagnostics/diagnostic_support.h 以 `using platform::ScopedEnvOverride;` 保持原名可用，删除 diagnostic_support.cpp 中的重复实现。
+    实现逻辑逐行未改（仅命名空间变化）。未做 T16 的环境变量读取统一。
+  - 复核：src/app 与 include/app 中无 diagnostics 包含（仅注释提及）。
 
 ## 当前最终逻辑
 （逐步更新）
@@ -48,10 +122,106 @@
 
 ## 验证记录
 （逐步追加）
+- T10（2026-12-01）：
+  - 执行方式：CMake Tools 构建（VS2022 x64 Debug），日志确认编译 backend_checks.cpp、output_color_checks.cpp 并链接
+    build-vs2022-x64/Debug/modern-video-player.exe（11:55:31）；0 错误。C4702 告警位于 main.cpp 约 4977–5553 行既有代码，非本次改动。
+  - 回归：tools/run_refactor_regression.ps1 -> logs/refactor-after-T10.txt，49 条命令退出码与基线一致；
+    compare_refactor_regression.ps1 对 refactor-baseline.txt 输出 SIGNATURE IDENTICAL。
+  - 值级对比：与 logs/refactor-after-T9.txt 逐行比较 d3d11-diagnostics、d3d11-hdr-output-check、opengl-diagnostics、
+    vulkan-diagnostics、opengl-output-color-check、opengl-output-color-icc-check、performance-log-check.renderer_d3d11 共 255 行，
+    仅 present_time_ms/present_avg_ms/present_time_us_max 计时值不同（运行时可变），其余键、值、顺序完全一致。
+  - 未覆盖：Release 构建；非 D3D11/OpenGL 编译配置（空实现分支）；Vulkan 可用路径（本机 vulkan-diagnostics 预期 EXIT=2）；
+    d3d11-hdr-output-check 的非法路径/sample_ms<500 分支；HDR 显示器激活分支。
+  - 结论：T10 在本机 Debug 范围通过；上述未覆盖项未验证。
+- T11（2026-12-01）：
+  - 构建：CMake Tools Debug，编译 backend_session.cpp、performance_checks.cpp，0 错误；C4702 仍为 141 条（与 T10 相同）。
+  - 回归：logs/refactor-after-T11.txt，49 条退出码一致，SIGNATURE IDENTICAL。performance-log-check、windows-backend-check
+    共 183 行与 after-T10 键序一致，值差异仅为帧数/队列/等待/计时/CPU 等运行时计数。
+  - 补充对照（回归脚本未含）：迁移前 build-vs2022-x64/Release（2026-11-14 构建）与新 Debug 分别运行
+    --1080p60-check 3000/100、--high-bitrate-check 3000、--long-playback-check 5000/10、--4k-playback-check（samples/mkv/demo__hevc_ac3_*）2000、
+    --windows-backend-session-check 非法模式：退出码、行数、键序全部一致，排除位置/帧数/计时/退出码等运行时字段后值一致。
+    （注：对照为 Release vs Debug，性能类 PASS/FAIL 可能受配置影响，本次两者结果一致。）
+  - 未覆盖：子进程超时/CreateProcess 失败分支；非 Windows 的 std::system 分支。
+  - 结论：T11 在本机 Debug 范围通过。
+- T10+T11 Release（2026-12-01 21:29）：
+  - 构建：cmake --build build-vs2022-x64 --config Release -- /p:TrackFileAccess=false，退出码 0，0 错误、0 条 C4702；
+    日志 logs/build-release-T11.txt；main/backend_checks/output_color_checks/performance_checks.obj 于 21:29:31 重新编译。
+  - 回归：run_refactor_regression.ps1 -Configuration Release -> logs/refactor-after-T11-release-rebuild.txt，49 条退出码一致，SIGNATURE IDENTICAL。
+  - 同配置对照：tmp/pre-T10-release（2026-11-14 Release）与新 Release 运行 11 个用例（1080p60 正常/过短、高码率、长播放正常/过短、4K、
+    会话非法模式、windows-backend-check 缺文件、d3d11-hdr-output-check 缺文件/过短、performance-log-check 过短）：
+    退出码、行数、键序全部一致，排除运行时计数/计时字段后值一致。
+  - 发现（待验证）：src/main.cpp、CMakeLists.txt、backend_checks.* 修改时间为 21:28:17，晚于本会话 T11 编辑；logs/ 下存在
+    refactor-after-T12a/T12b 日志与 linux_checks.obj、software_decode_checks.obj，但工作区无对应源文件、CMake 未列入、本回溯无记录。
+    内容核对：main.cpp 仍为 T11 后状态（含 Linux/软解/播放行为诊断，不含已迁出函数），CMake 源列表与 T11 一致。
+    用户确认：为用户撤回的一次 T12 尝试，无需处理；本回溯的 T12a 为重新实施。
+- T12a（2026-12-01）：
+  - 构建：Debug/Release 退出码 0、0 错误（logs/build-Debug-T12a.txt、build-Release-T12a.txt）。
+    Debug C4702 由 141 变为 79，全部位于 linux_checks.cpp（即原 main.cpp 中 `#if !defined(__linux__)` 提前返回后的既有代码），
+    main.cpp 已无 C4702。按计划在 T24 处理，本次未改。
+  - 回归：Debug 与 Release 各 49 条，均 SIGNATURE IDENTICAL（logs/refactor-after-T12a-Debug.txt、-Release.txt）。
+  - 同配置对照（tmp/pre-T10-release vs 新 Release）：5 个 Linux 检查（Windows 非 Linux 分支）、
+    software-video-decode-check 正常/过短/缺文件、software-video-send-probe 正常/过短/缺文件，共 11 例：
+    退出码、行数、键序一致，排除运行时字段后值一致。
+  - 未覆盖：Linux 实际运行路径；send-probe 超时分支。
+- T12b（2026-12-01）：
+  - 构建：三批各自 Debug/Release 退出码 0、0 错误；Debug C4702 保持 79（全在 linux_checks.cpp），Release 0。
+  - 回归：三批各自 Debug/Release 49 条 SIGNATURE IDENTICAL（logs/refactor-after-T12b1|b2|b3-*.txt）。
+  - 同配置对照（tmp/pre-T10-release vs 新 Release）：
+    批次 1：5 个检查正常+缺文件 10 例，退出码/行数/键序一致。chapter-nav 首次对照 moved_forward 不同，
+      新旧各连跑 21 次：after_next 在 0.917333/0.938667 间波动且旧版同样出现 0.917333，判定为既有计时不确定性，
+      两者退出码始终为 2（样本无章节）。
+    批次 2：serial-failsession 组合检查（101 行）与 5 个参数边界/缺文件分支一致。
+    批次 3：interaction/core/ui/playlist-flow 9 例一致（含 playlist-flow 条目不足的 stderr 分支）。
+      plugin-check 默认目录依赖 exe 所在目录（旧 exe 副本目录无 plugins/），改为两者传入同一插件目录与同一 DLL 后：
+      退出码一致，报告 16 行完全一致，插件日志去时间戳/PID 后内容一致（仅 stderr 交错顺序不同）。
+  - 未覆盖：Linux 平台下 core-playback-behavior/ui-interaction 的 PASS 路径；含章节样本的 chapter-nav PASS 路径。
+- T13（2026-12-01）：
+  - 构建：Debug/Release 退出码 0、0 错误（logs/build-Debug|Release-T13.txt）；Debug C4702 79（linux_checks.cpp），Release 0。
+  - CTest（CMake Tools 专用工具，先 ListTests 后显式列名）：app_cli_args、player_version、player_probe_baseline、
+    player_playlist_flow、player_probe_missing_audio、abr_boundaries 共 6 项全部通过。Release 版 mvp_cli_args_tests.exe 直接运行退出 0（12 例）。
+  - 回归：Debug/Release 各 49 条 SIGNATURE IDENTICAL（logs/refactor-after-T13-*.txt）。
+  - CLI 错误路径对照：旧 Release 与新 Release 分别捕获 stdout/stderr、将可执行路径归一为 <EXE> 后逐行比较
+    27 个分支（每个选项的重复/缺值/非法值及未知选项）：退出码均为 1，stdout 与 stderr 全部一致，MISMATCH=0。
+    首次合并流比较出现的差异均来自 usage 文本含 exe 路径及 stdout/stderr 交错顺序，非行为差异。
+  - settings-persistence-check（指定路径 %TEMP%\mvp_t13.ini 与默认路径）、renderer-fallback-check（正常与缺文件）
+    新旧输出逐行一致、退出码一致。
+  - 未覆盖：真实播放模式下设置文件写回（T14 人工项）；热键冲突/非法 token 加载分支。
+- T14（2026-12-01）：
+  - 构建：Debug/Release 退出码 0、0 错误（logs/build-Debug|Release-T14.txt）；Debug C4702 79（linux_checks.cpp），Release 0。
+  - CTest（专用工具，显式 6 项）全部通过；回归 Debug/Release 各 49 条 SIGNATURE IDENTICAL（logs/refactor-after-T14-*.txt），
+    其中含 --subtitle-track abc / --subtitle / --unknown-flag 三条播放模式参数错误（退出码 1）。
+  - 播放模式对照（旧 Release vs 新 Release，各自在 %TEMP% 独立工作目录运行，不触碰仓库 config/）：
+    不存在文件 → 两者退出码 1、均未写出设置文件（与旧版一致；注：此分支 saveAppSettings 仍被调用，写入失败待验证原因）。
+    juren-30s.mp4 正常播放 → 两者在 90 秒后仍未自行退出（片长 30 秒，终止时两者均停在 audio-idle、
+    audio play_pts=24.7467、ended=None），即旧版同样存在“播放末尾不结束”现象，不是本次引入。
+    终止前 stdout 均 138 行，去时间戳/PID/计时后 36 种日志内容仅日志文件路径（工作目录不同）不同。
+    按“不顺带修复新发现问题”约束未处理，列入遗留问题。测试后已终止进程并删除临时目录。
+  - 待用户人工验证：无参数启动进入 idle 窗口；拖入 juren-30s.mp4 可播放；Q 退出；退出后 config/player_settings.ini 音量更新；
+    Ctrl+C（SIGINT）退出码 0。
 
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-01 | T14 播放主循环迁至 app/playback_application；ScopedEnvOverride 单一实现移至 platform | main() 只保留分发；保持 mvp_app 不依赖 diagnostics | Debug/Release 构建通过；CTest 6/6；回归签名一致；播放模式新旧对照一致；人工项待用户验证 |
+| 2026-12-01 | T13 新增 mvp_app（CLI/设置）、settings_checks、renderer-fallback 迁入 backend_checks、CLI 单元测试 | 按计划拆分应用层 | Debug/Release 构建通过；CTest 6/6；回归签名一致；27 个 CLI 错误分支与 4 个检查新旧一致 |
+| 2026-12-01 | T12b 播放行为诊断迁至 playback/serial/interaction/plugin 四个模块 | 按职责拆分 main.cpp | 三批均 Debug/Release 构建通过、回归签名一致；26 例新旧 Release 对照一致 |
+| 2026-12-01 | T12a Linux/软解诊断迁至 linux_checks/software_decode_checks | 按职责拆分 main.cpp | Debug/Release 构建通过；两配置回归签名一致；11 例新旧 Release 对照一致 |
+| 2026-12-01 | T11 Release 构建与回归 | 用户要求测试 Release | 构建通过；回归签名一致；11 例同配置对照一致 |
+| 2026-12-01 | T11 性能与子进程诊断迁至 performance_checks/backend_session | 按职责拆分 main.cpp | Debug 构建通过；回归签名一致；未纳入回归的 7 个用例新旧对照一致 |
+| 2026-12-01 | T10 后端诊断收口：main.cpp 删除重复实现，CMake 加入 backend_checks/output_color_checks | 交接时新模块已提交但未接入，存在两套实现 | Debug 构建通过；回归签名一致；T10 输出值级一致（除计时） |
 
 ## 遗留问题与风险
 （逐步追加）
+- 播放模式下 juren-30s.mp4 播放到末尾后进程不自行退出（停在 audio-idle，ended=None）；迁移前旧版同样存在，待单独立项排查。
+- 播放模式“不存在文件”分支调用 saveAppSettings 后未生成 config/player_settings.ini（新旧一致），原因待验证（疑为目录未创建）。
+- software-video-send-probe 超时分支 detach 的线程引用栈对象，依赖随后进程终止（T12a 记录）。
+- saveAppSettings 保持 12 个参数签名（按计划不改）。
+- 用户反馈（2026-12-01，T14 人工验证）：
+  1. 播放中 Ctrl+C 无反应。复现（控制台附加后 GenerateConsoleCtrlEvent，%TEMP% 工作目录）：旧 Release 3/3 次进程崩溃退出
+     （0xC0000005 / 0xC0000409，未写设置文件）；新 Release 1 次 0xC0000409、2 次挂起。两版均未达到“退出码 0”。
+     根因（代码证据）：signalHandler 在 Windows 控制台控制线程中直接调用 g_player->stop()、Logger::shutdown()、exit(0)，
+     与主线程并发操作同一 VideoPlayer，且 exit() 析构静态对象时主线程仍在使用 → 数据竞争/析构后使用，结果不确定（崩溃或死锁）。
+     属迁移前既有缺陷；T14 将 g_player 移入 mvp_app 后静态析构顺序改变，使表现由“多为崩溃”变为“多为挂起”。
+  2. 中文输入法下按 Q 不退出，需切英文。热键按 SDL_KEYDOWN 的 keysym.sym 查表，输入法激活时按键被 IME 接管，
+     sym 不是 'q'。渲染器输入代码本批未修改（git diff 为空），属既有行为。
+  两项均为行为修复，超出“行为不变”范围，待用户确认方案后实施。
