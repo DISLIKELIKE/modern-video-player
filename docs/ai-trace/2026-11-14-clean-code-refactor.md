@@ -247,3 +247,13 @@
   `SIGNATURE IDENTICAL`，判定为既有日志并发抖动，非代码差异。
 - 提交：`817495a 精简诊断与应用入口：拆分诊断模块、新增应用层库和播放流程模块`，已推送 `origin/main`
   （`01d4d6d..817495a`）。未提交：`doc.7z`、`SESSION_HANDOFF.txt`、`encrypted-originals/`、构建产物与日志。
+- 追加（同日，用户要求“解密项目文件”）：复查发现另有 20 个未修改的已跟踪文件仍为封装态
+  （`examples/playlist_consumer/main.cpp`、`include/app/playlist_inputs.h`、`include/core/playback_strategy.h`、
+  `include/core/player_core.h`、`include/core/scheduler.h`、`include/diagnostics/screenshot_check.h`、
+  `src/app/playlist_inputs.cpp`、`src/audio_player.cpp`、`src/config/settings_manager.cpp`、`src/core/playback_strategy.cpp`、
+  `src/core/player_core.cpp`、`src/core/scheduler.cpp`、`src/diagnostics/output_color_checks.cpp`、
+  `src/diagnostics/probe_report.cpp`、`src/diagnostics/screenshot_check.cpp`、`src/diagnostics/streaming_checks.cpp`、
+  `src/diagnostics/subtitle_checks.cpp`、`src/diagnostics/subtitle_timeline_checks.cpp`、`src/render/renderer_factory.cpp`、
+  `tests/abr_tests.cpp`），已用同一通道全部解密（20/20 成功），备份覆盖写入 `encrypted-originals/`（与既有备份同路径）。
+  解密后 `git status` 无内容差异；全仓复查 764 个已跟踪文件、0 个封装残留；Debug 构建 0 错误。
+  至此全仓工作区源码均为明文，但编辑器保存 `.h/.cpp` 仍会重新封装。
