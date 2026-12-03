@@ -34,6 +34,26 @@ const char* boolText(bool value) {
     return value ? "true" : "false";
 }
 
+// Shared with the send thread so a timed-out (detached) send never touches this function's stack.
+struct SendProbeState {
+    std::atomic<bool> started{false};
+    std::atomic<bool> completed{false};
+    std::atomic<int> ret{std::numeric_limits<int>::min()};
+    std::atomic<int64_t> enter_ms{0};
+    std::atomic<int64_t> exit_ms{0};
+    AVCodecContext* codec_ctx = nullptr;
+    AVPacket* packet = nullptr;
+
+    ~SendProbeState() {
+        if (packet) {
+            av_packet_free(&packet);
+        }
+        if (codec_ctx) {
+            avcodec_free_context(&codec_ctx);
+        }
+    }
+};
+
 [[noreturn]] void flushAndExit(int code) {
     std::cout.flush();
     std::cerr.flush();
@@ -307,11 +327,12 @@ bool envFlagEnabled(const char* key) {
     int pre_send_receive_ret = std::numeric_limits<int>::min();
     std::atomic<uint64_t> read_ahead_packets{0};
     std::atomic<bool> read_ahead_done{false};
-    std::atomic<bool> send_started{false};
-    std::atomic<bool> send_completed{false};
-    std::atomic<int> send_ret_atomic{std::numeric_limits<int>::min()};
-    std::atomic<int64_t> send_enter_ms{0};
-    std::atomic<int64_t> send_exit_ms{0};
+    std::shared_ptr<SendProbeState> send_state = std::make_shared<SendProbeState>();
+    std::atomic<bool>& send_started = send_state->started;
+    std::atomic<bool>& send_completed = send_state->completed;
+    std::atomic<int>& send_ret_atomic = send_state->ret;
+    std::atomic<int64_t>& send_enter_ms = send_state->enter_ms;
+    std::atomic<int64_t>& send_exit_ms = send_state->exit_ms;
     bool send_timed_out = false;
 
     std::thread read_ahead_thread;
@@ -346,17 +367,19 @@ bool envFlagEnabled(const char* key) {
             av_frame_free(&pre_send_frame);
         }
 
-        send_thread = std::thread([&] {
-            send_started.store(true);
-            send_enter_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                    std::chrono::steady_clock::now().time_since_epoch())
-                                    .count());
-            const int ret = avcodec_send_packet(codec_ctx, packet);
-            send_ret_atomic.store(ret);
-            send_exit_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::steady_clock::now().time_since_epoch())
-                                   .count());
-            send_completed.store(true);
+        send_state->codec_ctx = codec_ctx;
+        send_state->packet = packet;
+        send_thread = std::thread([state = send_state] {
+            state->started.store(true);
+            state->enter_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch())
+                                      .count());
+            const int ret = avcodec_send_packet(state->codec_ctx, state->packet);
+            state->ret.store(ret);
+            state->exit_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+            state->completed.store(true);
         });
 
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(send_timeout_ms);
@@ -375,7 +398,7 @@ bool envFlagEnabled(const char* key) {
                 av_frame_free(&frame);
             }
         } else {
-            // A hung send cannot be joined; codec_ctx/packet stay alive until flushAndExit terminates the process.
+            // A hung send cannot be joined; the thread keeps send_state (and codec_ctx/packet) alive.
             send_timed_out = true;
             send_thread.detach();
         }
@@ -430,7 +453,7 @@ bool envFlagEnabled(const char* key) {
     std::cout << p << ".receive_got_frame=" << boolText(receive_got_frame) << std::endl;
     std::cout << p << ".result=" << (result ? "PASS" : "FAIL") << std::endl;
 
-    if (!send_timed_out) {
+    if (!send_state->codec_ctx) {
         if (packet) {
             av_packet_free(&packet);
         }
@@ -438,6 +461,7 @@ bool envFlagEnabled(const char* key) {
             avcodec_free_context(&codec_ctx);
         }
     }
+    send_state.reset();
 
     flushAndExit(result ? 0 : 2);
 }

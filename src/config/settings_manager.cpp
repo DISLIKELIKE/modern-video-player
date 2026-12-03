@@ -79,6 +79,15 @@ bool SettingsManager::saveIni(const std::string& file_path) const {
     const std::filesystem::path temp(target.string() + ".tmp");
     std::error_code ec;
 
+    if (target.has_parent_path()) {
+        std::filesystem::create_directories(target.parent_path(), ec);
+        if (ec) {
+            LOG_WARNING("[配置][保存] 失败；路径=" << file_path << "；原因=创建目录失败；目录="
+                        << target.parent_path().string() << "；错误=" << ec.message());
+            return false;
+        }
+    }
+
     std::vector<std::pair<std::string, std::string>> sorted(values_.begin(), values_.end());
     std::sort(sorted.begin(), sorted.end());
 

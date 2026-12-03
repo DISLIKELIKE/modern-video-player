@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-03 | saveIni 写入前创建父目录；send-probe 线程改按值持有 shared_ptr 状态 | 用户要求处理已知问题 2、3 | Debug/Release 构建通过；CTest 6/6；回归签名一致；新旧对照一致 |
 | 2026-12-02 | Ctrl+C 改为信号置标记+主循环检查；四种渲染窗口关闭文本输入（IME） | 用户确认的两项行为修复 | 编辑器诊断无错；构建/CTest/人工验证待用户执行 |
 | 2026-12-01 | T14 播放主循环迁至 app/playback_application；ScopedEnvOverride 单一实现移至 platform | main() 只保留分发；保持 mvp_app 不依赖 diagnostics | Debug/Release 构建通过；CTest 6/6；回归签名一致；播放模式新旧对照一致；人工项待用户验证 |
 | 2026-12-01 | T13 新增 mvp_app（CLI/设置）、settings_checks、renderer-fallback 迁入 backend_checks、CLI 单元测试 | 按计划拆分应用层 | Debug/Release 构建通过；CTest 6/6；回归签名一致；27 个 CLI 错误分支与 4 个检查新旧一致 |
@@ -214,8 +215,9 @@
 ## 遗留问题与风险
 （逐步追加）
 - 播放模式下 juren-30s.mp4 播放到末尾后进程不自行退出（停在 audio-idle，ended=None）；迁移前旧版同样存在，待单独立项排查。
-- 播放模式“不存在文件”分支调用 saveAppSettings 后未生成 config/player_settings.ini（新旧一致），原因待验证（疑为目录未创建）。
-- software-video-send-probe 超时分支 detach 的线程引用栈对象，依赖随后进程终止（T12a 记录）。
+- （已修复 2026-12-03）播放模式“不存在文件”分支未生成 config/player_settings.ini：根因为工作目录下无 config 目录。
+- （已修复 2026-12-03）software-video-send-probe 超时分支 detach 的线程引用栈对象。
+- 用户决定不处理：播放结束后进程不自行退出；播放窗口内 Ctrl+C 不退出。
 - saveAppSettings 保持 12 个参数签名（按计划不改）。
 - 用户反馈（2026-12-01，T14 人工验证）：
   1. 播放中 Ctrl+C 无反应。复现（控制台附加后 GenerateConsoleCtrlEvent，%TEMP% 工作目录）：旧 Release 3/3 次进程崩溃退出
@@ -290,7 +292,41 @@
   - 用户反馈“播放中按 Ctrl+C 没有反应”：对应运行的 Release 日志（`build-vs2022-x64/Release/logs`，09:18–09:21）
     中无 `signal=` 记录，说明进程未收到控制台 Ctrl+C。推断（待验证）：按键时键盘焦点在播放窗口而非控制台窗口；
     播放窗口中的 Ctrl+C 是普通按键事件，不产生 SIGINT。等待用户在控制台窗口获得焦点后复测。
-  - 2026-12-03 用户复测（控制台窗口获得焦点后按 Ctrl+C）：确认可以退出。结论：通过。
+  - 2026-12-03 用户复测（控制台窗口获得焦点后按 Ctrl+C）：确认可以退出。结论：通过。已提交 `0cee127`（未推送）。
+
+## 已知问题修复：设置目录与 send-probe 线程寿命（2026-12-03）
+
+任务级别：标准任务。用户选定方案：问题 2 在 `saveIni` 中创建父目录；问题 3 共享状态改 `shared_ptr` 按值捕获。
+
+### 修改前流程与根因
+- 问题 2：`SettingsManager::saveIni` 直接打开 `<目标>.tmp`，父目录不存在时失败（日志“无法打开临时文件”）。
+  复现（`%TEMP%` 空目录、旧 Release）：无 `config/` → 未生成；先建 `config/` → 生成。仓库根因已有 `config/` 未触发。
+- 问题 3：`runSoftwareVideoSendProbeAndExit` 的 send 线程 `[&]` 引用栈上的 atomic、`codec_ctx`、`packet`；
+  超时后 `detach`，正确性依赖 `flushAndExit` 在函数返回前终止进程。
+
+### 修改内容
+- `src/config/settings_manager.cpp`：`saveIni` 写临时文件前 `create_directories(parent)`；失败记
+  `[配置][保存] 失败；路径=…；原因=创建目录失败；目录=…；错误=…`（Warning）并返回 false。其余流程不变。
+- `src/diagnostics/software_decode_checks.cpp`：新增 `SendProbeState`（atomic 状态 + `codec_ctx`/`packet`，析构释放）；
+  send 线程按值捕获 `shared_ptr`；主线程通过引用别名读取，报告代码未改。启动 send 线程后两个 FFmpeg 对象归状态所有，
+  主线程末尾 `send_state.reset()`；超时时由分离线程持有最后引用，进程终止前不会被释放。未启动线程时仍由主线程释放。
+  `read_ahead_thread` 仍为 `[&]` 但总被 join，不在本次范围。
+- 加密处理：`software_decode_checks.cpp` 改前磁盘为封装态（先前被编辑器保存重新封装），经 `git hash-object -w --no-filters`
+  取明文 blob（换行规范化后与 HEAD `4959c5c` 一致），密文备份覆盖写入 `encrypted-originals/src/diagnostics/`。
+  两文件均在 `tmp/edit-2026-12-03/*.txt` 编辑后 Move-Item 落位，文件头非 `%TSD-Header-###%`。
+
+### 边界与查阅
+- 已覆盖：目录不存在/已存在；无父目录的相对文件名（`has_parent_path` 为假时跳过）；send 正常完成、未启动、超时三条路径的释放归属。
+- 未覆盖：超时分支未实际触发（无会挂起 send 的样本）；目录权限不足未实测。
+- 并发查阅：`LLFC-Concurrency/01-线程基础.md`「分离与生命周期」「参数与寿命的失败交错」：分离线程引用局部变量的风险，
+  处理方向之一为智能指针传参；本次采用该方向。
+
+### 验证记录
+- Debug/Release 构建退出码 0；CTest 6/6；Release 回归 `logs/after-known-issues-Release.txt` `SIGNATURE IDENTICAL`。
+- 问题 2：`%TEMP%` 空目录运行新 Release 打开不存在文件 → 退出码 1（不变），`config/player_settings.ini` 已生成。
+- 问题 3：`--software-video-send-probe` 新旧 Release（`tmp/pre-T10-release`）对照：`juren-30s.mp4` 38 行、键名一致、退出码 0；
+  `base_h264_aac.mp4` 各 3 次，报告行 36、退出码 2，一致（首次对照一次 40 行为已知异步日志插行抖动）。
+- 结论：通过（超时分支仅代码审查，未运行验证）。
 
 ## 解密与提交记录（2026-12-02）
 
