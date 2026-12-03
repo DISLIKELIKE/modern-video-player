@@ -36,6 +36,7 @@ void printNonLinuxReport(const std::string& p, const std::string& media_file, in
     std::cout << p << ".platform_ok=false" << std::endl;
 }
 
+#if defined(__linux__)
 // Prints the FAIL report for a missing file or a sample window under 1000 ms.
 bool rejectInvalidInput(const std::string& p, const std::string& media_file, int sample_ms) {
     std::error_code ec;
@@ -92,6 +93,7 @@ std::vector<std::string> collectSdlAudioDrivers() {
     }
     return drivers;
 }
+#endif
 
 }  // namespace
 
@@ -101,7 +103,7 @@ bool runLinuxSoftwareAudioCheck(const std::string& media_file, int sample_ms) {
     printNonLinuxReport(p, media_file, sample_ms);
     std::cout << p << ".result=FAIL" << std::endl;
     return false;
-#endif
+#else
 
     if (rejectInvalidInput(p, media_file, sample_ms)) {
         return false;
@@ -163,6 +165,7 @@ bool runLinuxSoftwareAudioCheck(const std::string& media_file, int sample_ms) {
     std::cout << p << ".audio_submitted_frames=" << diag.audio_submitted_frames << std::endl;
     std::cout << p << ".result=" << (result ? "PASS" : "FAIL") << std::endl;
     return result;
+#endif
 }
 
 bool runLinuxOpenGLPlaybackCheck(const std::string& media_file, int sample_ms) {
@@ -171,7 +174,7 @@ bool runLinuxOpenGLPlaybackCheck(const std::string& media_file, int sample_ms) {
     printNonLinuxReport(p, media_file, sample_ms);
     std::cout << p << ".result=FAIL" << std::endl;
     return false;
-#endif
+#else
 
     if (rejectInvalidInput(p, media_file, sample_ms)) {
         return false;
@@ -207,6 +210,7 @@ bool runLinuxOpenGLPlaybackCheck(const std::string& media_file, int sample_ms) {
     std::cout << p << ".illegal_pipeline_transitions=" << diag.illegal_pipeline_transitions << std::endl;
     std::cout << p << ".result=" << (result ? "PASS" : "FAIL") << std::endl;
     return result;
+#endif
 }
 
 bool runLinuxOpenGLFallbackCheck(const std::string& media_file, int sample_ms) {
@@ -215,7 +219,7 @@ bool runLinuxOpenGLFallbackCheck(const std::string& media_file, int sample_ms) {
     printNonLinuxReport(p, media_file, sample_ms);
     std::cout << p << ".result=FAIL" << std::endl;
     return false;
-#endif
+#else
 
     if (rejectInvalidInput(p, media_file, sample_ms)) {
         return false;
@@ -260,6 +264,7 @@ bool runLinuxOpenGLFallbackCheck(const std::string& media_file, int sample_ms) {
     std::cout << p << ".render_frames=" << diag.render_frames << std::endl;
     std::cout << p << ".result=" << (result ? "PASS" : "FAIL") << std::endl;
     return result;
+#endif
 }
 
 bool runLinuxVaapiFallbackCheck(const std::string& media_file, int sample_ms) {
@@ -268,7 +273,7 @@ bool runLinuxVaapiFallbackCheck(const std::string& media_file, int sample_ms) {
     printNonLinuxReport(p, media_file, sample_ms);
     std::cout << p << ".result=FAIL" << std::endl;
     return false;
-#endif
+#else
 
     if (rejectInvalidInput(p, media_file, sample_ms)) {
         return false;
@@ -330,6 +335,7 @@ bool runLinuxVaapiFallbackCheck(const std::string& media_file, int sample_ms) {
     std::cout << p << ".path_ok=" << boolText(path_ok) << std::endl;
     std::cout << p << ".result=" << (result ? "PASS" : "FAIL") << std::endl;
     return result;
+#endif
 }
 
 bool runLinuxAudioBackendSmoke(const std::string& media_file, int sample_ms) {
@@ -340,7 +346,7 @@ bool runLinuxAudioBackendSmoke(const std::string& media_file, int sample_ms) {
     std::cout << p << ".pass_target_count=0" << std::endl;
     std::cout << p << ".result=FAIL" << std::endl;
     return false;
-#endif
+#else
 
     if (rejectInvalidInput(p, media_file, sample_ms)) {
         return false;
@@ -507,6 +513,7 @@ bool runLinuxAudioBackendSmoke(const std::string& media_file, int sample_ms) {
     }
     std::cout << p << ".result=" << (result ? "PASS" : "FAIL") << std::endl;
     return result;
+#endif
 }
 
 }  // namespace vp::diagnostics

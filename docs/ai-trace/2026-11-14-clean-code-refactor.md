@@ -202,6 +202,9 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-03 | compare_refactor_regression.ps1 取签名前拼回被日志拆开的报告行 | 用户选择插行处理方案 1 | 4 份历史插行输出转为一致；正常输出不受影响；反例仍报不一致 |
+| 2026-12-03 | T24 linux_checks.cpp 非 Linux 提前返回后的代码移入 #else；仅 Linux 辅助函数加 __linux__ 条件 | 按计划清理 C4702 | C4702 79→0；Debug/Release 构建通过；CTest 7/7；回归一致；5 个 Linux 检查新旧输出逐字节一致 |
+| 2026-12-03 | 回归插行频率调查（仅调查，未改代码） | 用户要求 | 见「回归日志插行调查」节 |
 | 2026-12-03 | T16 新增 platform/env，9 个文件改用 platform::readEnvVar/envFlagEnabled（logger.cpp 除外） | 按计划统一环境变量读取 | Debug/Release 构建通过；CTest 7/7；回归 Debug 一致、Release 修复日志插行后一致；5 项专项对照一致 |
 | 2026-12-03 | T15 PlayerCore/VideoPlayer 新增 setRendererOverride 并接入 open；新增 CTest core_playback_strategy | 按计划接线显式渲染偏好 | Debug/Release 构建通过；CTest 7/7（两配置）；回归签名一致 |
 | 2026-12-03 | saveIni 写入前创建父目录；send-probe 线程改按值持有 shared_ptr 状态 | 用户要求处理已知问题 2、3 | Debug/Release 构建通过；CTest 6/6；回归签名一致；新旧对照一致 |
@@ -395,7 +398,45 @@
 - 专项新旧（`tmp/pre-T10-release`）Release 对照，退出码与报告键全部一致：`--opengl-output-color-check`（LUT，26 键，
   `output_lut_configured=true` 说明 `MVP_OPENGL_3DLUT_FILE` 仍被读取）、`--d3d11-hdr-output-check`（32 键）、
   `--forced-failsession-check`（19 键，PASS）、`--vulkan-diagnostics`（11 键，退出码 2 不变）。
-- 结论：通过（Linux VAAPI 分支未验证）。
+- 结论：通过（Linux VAAPI 分支未验证）。已提交 `543dc03`（未推送）。
+
+## 回归日志插行调查（2026-12-03）
+
+- 机制（代码证据）：诊断报告由主线程经 `std::cout` 写 stdout；Quill 后端线程经 `ConsoleSink("stdout")`
+  （`src/logger.cpp` `startQuill`）异步写同一 stdout，两者无共享锁。报告行由多次 `operator<<` 拼成，后端线程可在其间写入整行日志，
+  把报告行拆成「前缀+日志」和「后缀」两行。签名对比脚本按位置比较（`-SyncWindow 0`），缺一个键即整体错位。
+- 触发点：历次插入的日志均为 `PlayerCore ... reason=close completed`（及 forced fail-session 注入的会话释放），
+  即 `player.close()` 后后端线程尚未刷完、主线程已开始打印报告。日志级别 `config/logging.conf` 为 debug。
+- 频率统计（logs/ 下 34 份回归输出）：11-14–12-03 共 4 份出现插行：`refactor-after-decrypt-Release`（1），
+  `after-T16-Release`/`-2`/`-3`（2/1/1，12:34–12:37 连续三次）。均为 Release。
+- 复测：同一 T16 Release exe，将出现过插行的 4 个检查各运行 8 次（32 次）插行 0；稍后完整 Release 回归
+  `after-T16-Release-4` `SIGNATURE IDENTICAL`；T24 后 Debug/Release 回归插行 0。
+- 结论：未发现代码变更导致频率升高的证据（T16 未改日志、输出或关闭流程；`logger.cpp`/`logging.conf`/回归脚本本轮未改）。
+  12:34–12:37 的连续发生更符合当时的调度时序波动；当时系统负载未记录，具体诱因待验证。
+  该竞争是既有结构性问题，只影响合并的 stdout，不影响报告内容或退出码。
+- 可选处理（未实施，需用户确认）：① 对比脚本在取签名前把「前缀+时间戳日志」与下一行拼回（只改测试工具）；
+  ② 回归脚本运行时设 `MVP_LOG_DIR` 之外的控制台日志关闭开关（当前无此开关，需改 logger）；
+  ③ 诊断命令在打印报告前等待日志后端刷新（改诊断代码，影响面最大）。
+- 处理（2026-12-03，用户选择①）：`tools/compare_refactor_regression.ps1` 新增 `Get-RepairedLines`，取签名前把匹配
+  `^<报告前缀><yyyy-MM-dd HH:mm:ss.fff> [` 的行去掉日志部分并与下一行拼接，每次拼接输出一行 `[compare][rejoin]` 提示。
+  脚本保持 ASCII、无 BOM、CRLF（与 tools 下其他脚本一致，避免 PowerShell 5.1 以 ANSI 读取中文乱码）。
+  验证：`after-T16-Release`/`-2`/`-3`、`refactor-after-decrypt-Release` 均由不一致变为 `SIGNATURE IDENTICAL`（分别提示 2/1/1/1 处拼接）；
+  `after-T24-Debug`/`-Release` 无提示且一致；反例（删除 `screenshot-check.captured` 行）仍报差异并非 0 退出。
+
+## T24 清理 linux_checks.cpp 的 C4702（2026-12-03）
+
+任务级别：标准任务（行为不变重构）。依据交接文档第 7 节与计划文档：把 `#if !defined(__linux__) ... return false; #endif` 之后的代码包进 `#else`，不得用 pragma。
+
+- 修改前：Debug 构建 C4702（无法访问的代码）共 79 条，全部在 `src/diagnostics/linux_checks.cpp`，来自 5 个 Linux 检查函数。
+- 修改：5 个函数均改为 `#if !defined(__linux__) … return false; #else … #endif`；仅被 Linux 分支使用的匿名命名空间辅助
+  （`rejectInvalidInput`、`BackendPlaybackSample`、`sampleBackendPlayback`、`runtimeTransitionsClean`、`collectSdlAudioDrivers`）加
+  `#if defined(__linux__)`，避免 Windows 下产生未使用函数警告。`printNonLinuxReport`、`boolText` 两平台均用，保持不变。
+  仅新增预处理指令，函数体内容未改；保持 CRLF。在 `tmp/edit-T24/*.txt` 编辑后 Move-Item 落位，文件头非 `%TSD-Header-###%`。
+- 验证：Debug/Release 构建退出码 0；`linux_checks.cpp` 警告 0（C4702 79→0），无新增警告（仅既有 C4244 两条）。
+  5 个 `--linux-*` 检查 × 2 种输入（正常文件/不存在文件）× Debug/Release，与 `tmp/pre-T10-release` 旧版输出逐行一致、
+  退出码均为 2；CTest 两配置 7/7；回归 `logs/after-T24-Debug.txt`、`logs/after-T24-Release.txt` 均 `SIGNATURE IDENTICAL`。
+- 未验证：Linux 下编译与运行（本机无 Linux 环境）；Linux 分支源码未改动，风险低。
+- 结论：通过（Linux 平台待验证）。
 
 ## 解密与提交记录（2026-12-02）
 
