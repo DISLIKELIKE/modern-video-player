@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-03 | T16 新增 platform/env，9 个文件改用 platform::readEnvVar/envFlagEnabled（logger.cpp 除外） | 按计划统一环境变量读取 | Debug/Release 构建通过；CTest 7/7；回归 Debug 一致、Release 修复日志插行后一致；5 项专项对照一致 |
 | 2026-12-03 | T15 PlayerCore/VideoPlayer 新增 setRendererOverride 并接入 open；新增 CTest core_playback_strategy | 按计划接线显式渲染偏好 | Debug/Release 构建通过；CTest 7/7（两配置）；回归签名一致 |
 | 2026-12-03 | saveIni 写入前创建父目录；send-probe 线程改按值持有 shared_ptr 状态 | 用户要求处理已知问题 2、3 | Debug/Release 构建通过；CTest 6/6；回归签名一致；新旧对照一致 |
 | 2026-12-02 | Ctrl+C 改为信号置标记+主循环检查；四种渲染窗口关闭文本输入（IME） | 用户确认的两项行为修复 | 编辑器诊断无错；构建/CTest/人工验证待用户执行 |
@@ -359,7 +360,42 @@
   为既有代码因本轮重新编译而显示，与本次改动无关（改动位于 2607/4933 行）；Release 0 警告。
 - CTest（ctest -C Debug/Release）：7/7 通过，含 `core_playback_strategy`（3 例）。
 - 回归：`logs/after-T15-Debug.txt`、`logs/after-T15-Release.txt` 均 `SIGNATURE IDENTICAL`。
-- 结论：通过。
+- 结论：通过。已提交 `64b9692`（未推送）。
+
+## T16 统一环境变量读取（2026-12-03）
+
+任务级别：标准任务（行为不变重构，涉及构建配置）。依据计划文档 T16 节，用户指示“提交并继续”。
+
+### 修改前流程
+- 核实（grep `getenv|_dupenv_s`）共 9 处本地实现，语义一致（空键返回未设置；Windows `_dupenv_s`，其他 `std::getenv`）：
+  `audio_player.cpp`（`getEnvironmentValueCopy`，返回空串）、`playback_strategy.cpp`、`d3d11/opengl/vulkan_video_renderer.cpp`（`readEnvVar`）、
+  `player_core.cpp`（`envFlagEnabled` 及 VAAPI 处裸 `std::getenv`）、`software_decode_checks.cpp`（`envFlagEnabled` 副本）、
+  `backend_checks.cpp`（`read_env` lambda）、`scoped_env_override.cpp`（`get`）。计划所列 `diagnostic_support` 已在 T14 移走，实际在 `scoped_env_override.cpp`。
+
+### 修改内容
+- 新增 `include/platform/env.h`、`src/platform/env.cpp`（加入 `MVP_PLAYER_SOURCES`）：`readEnvVar` 返回 `std::optional<std::string>`；
+  `envFlagEnabled` 判定规则与 `player_core.cpp` 原实现一致（小写、去空白后匹配 1/true/yes/on）。
+- 9 个文件删除本地实现并改用公共函数；三个渲染器在匿名命名空间内 `using platform::readEnvVar;`，调用点不变。
+  原返回空串的两处用 `.value_or(std::string{})` 保持语义。
+- VAAPI（仅 Linux 编译）：原来保存 `getenv` 返回的指针；现在用函数局部 `std::optional<std::string> env_device` 保存副本，
+  `requested_device_name` 指向其 `c_str()`，生存期覆盖同函数内的后续使用。Windows 下不编译，未在 Linux 验证。
+- `logger.cpp` 不替换：日志初始化早于其他模块，保持独立（按计划）。
+- 加密处理：`backend_checks.cpp`、`scoped_env_override.cpp` 改前磁盘为封装态（2026-12-02 10:16 重新封装），经
+  `git hash-object -w --no-filters` 取明文（规范化后与 HEAD 一致），密文备份覆盖写入 `encrypted-originals/`。
+  另发现 `include/platform/scoped_env_override.h` 磁盘同为封装态，本次未改动、未解密（git 内容为明文，不影响提交）。
+  12 个文件均在 `tmp/edit-T16/*.txt` 编辑后 Move-Item 落位，文件头非 `%TSD-Header-###%`。
+
+### 验证记录
+- 重新配置 CMake 退出码 0；Debug/Release 构建 0 错误，仅既有 C4244（`d3d11_video_renderer.cpp` 行号上移 18 至 1208-1209）。
+- CTest 两配置 7/7。回归 Debug `SIGNATURE IDENTICAL`。
+- 回归 Release 连续 3 次报签名不一致，均为异步日志行插入报告行中间把一行拆为两行（位置各不相同：
+  `paused-seek-serial-check.result`、`performance-log-check.video_frame_queue_push_timeouts`、
+  `performance-log-check.renderer_opengl_native_interop_active`）。把被拆开的行拼回后三次签名均与基线一致。
+  属交接文档已知问题 5；本轮未修改日志或输出代码。此前 T15 等回归 0 次插行，本次频率升高原因待验证。
+- 专项新旧（`tmp/pre-T10-release`）Release 对照，退出码与报告键全部一致：`--opengl-output-color-check`（LUT，26 键，
+  `output_lut_configured=true` 说明 `MVP_OPENGL_3DLUT_FILE` 仍被读取）、`--d3d11-hdr-output-check`（32 键）、
+  `--forced-failsession-check`（19 键，PASS）、`--vulkan-diagnostics`（11 键，退出码 2 不变）。
+- 结论：通过（Linux VAAPI 分支未验证）。
 
 ## 解密与提交记录（2026-12-02）
 

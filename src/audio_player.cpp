@@ -10,6 +10,7 @@
 #include <string>
 
 #include "logger.h"
+#include "platform/env.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -38,18 +39,6 @@ struct AudioOutputProbeResult {
     std::string detail;
 };
 
-std::string getEnvironmentValueCopy(const char* key) {
-    char* buffer = nullptr;
-    size_t buffer_size = 0;
-    const errno_t err = _dupenv_s(&buffer, &buffer_size, key);
-    if (err != 0 || buffer == nullptr) {
-        return {};
-    }
-    std::string value(buffer);
-    free(buffer);
-    return value;
-}
-
 std::string toLowerAscii(std::string value) {
     for (char& ch : value) {
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -64,7 +53,7 @@ std::string formatHresult(HRESULT hr) {
 }
 
 bool shouldProbeWasapiDefaultEndpoint() {
-    const std::string driver = getEnvironmentValueCopy("SDL_AUDIODRIVER");
+    const std::string driver = platform::readEnvVar("SDL_AUDIODRIVER").value_or(std::string{});
     if (driver.empty()) {
         return true;
     }

@@ -83,6 +83,7 @@ extern "C" {
 
 #include "logger.h"
 
+#include "platform/env.h"
 #include "platform/hw_device_factory.h"
 
 #include "render/renderer_factory.h"
@@ -152,66 +153,6 @@ void updateMaxAtomic(std::atomic<uint64_t>& target, uint64_t value) {
     while (value > current && !target.compare_exchange_weak(current, value)) {
 
     }
-
-}
-
-
-
-bool envFlagEnabled(const char* key) {
-
-    if (!key || key[0] == '\0') {
-
-        return false;
-
-    }
-
-
-
-#if defined(_WIN32)
-
-    char* raw_value = nullptr;
-
-    size_t raw_len = 0;
-
-    if (_dupenv_s(&raw_value, &raw_len, key) != 0 || !raw_value) {
-
-        return false;
-
-    }
-
-    std::string normalized(raw_value);
-
-    std::free(raw_value);
-
-#else
-
-    const char* value = std::getenv(key);
-
-    if (!value) {
-
-        return false;
-
-    }
-
-    std::string normalized(value);
-
-#endif
-
-
-
-    std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char ch) {
-
-        return static_cast<char>(std::tolower(ch));
-
-    });
-
-    normalized.erase(
-
-        std::remove_if(normalized.begin(), normalized.end(), [](unsigned char ch) { return std::isspace(ch) != 0; }),
-
-        normalized.end());
-
-    return normalized == "1" || normalized == "true" || normalized == "yes" || normalized == "on";
 
 }
 
@@ -2247,7 +2188,7 @@ bool PlayerCore::open(const std::string& filename) {
         startup_renderer_fallback_reason_ = "no-video-stream";
     }
 
-    const bool disable_audio_output = envFlagEnabled("MVP_DISABLE_AUDIO_OUTPUT");
+    const bool disable_audio_output = platform::envFlagEnabled("MVP_DISABLE_AUDIO_OUTPUT");
 
     audio_device_open_attempted_ = false;
     audio_init_latency_ms_ = 0;
@@ -5775,12 +5716,13 @@ bool PlayerCore::tryConfigureHardwareDecode(const AVCodec* codec,
 
     const char* requested_device_name = nullptr;
 #if defined(__linux__)
+    std::optional<std::string> env_device;
     if (backend == decoder::DecoderBackend::VAAPI) {
 
-        const char* env_device = std::getenv("MVP_VAAPI_DEVICE");
-        if (env_device && env_device[0] != '\0') {
+        env_device = platform::readEnvVar("MVP_VAAPI_DEVICE");
+        if (env_device && !env_device->empty()) {
 
-            requested_device_name = env_device;
+            requested_device_name = env_device->c_str();
 
         }
 
@@ -7869,7 +7811,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
             }
 
-            if (envFlagEnabled("MVP_FORCE_FAIL_SESSION_ON_VIDEO_DECODE") &&
+            if (platform::envFlagEnabled("MVP_FORCE_FAIL_SESSION_ON_VIDEO_DECODE") &&
                 runtime_failure_fail_sessions_.load() == 0 &&
                 video_send_packet_ok_.load() == 0) {
 

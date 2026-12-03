@@ -45,6 +45,7 @@ extern "C" {
 }
 
 #include "logger.h"
+#include "platform/env.h"
 
 namespace vp::render {
 
@@ -89,27 +90,7 @@ std::string trimAscii(std::string text) {
     return std::string(begin, end);
 }
 
-std::optional<std::string> readEnvVar(const char* key) {
-    if (!key || key[0] == '\0') {
-        return std::nullopt;
-    }
-#if defined(_WIN32)
-    char* value = nullptr;
-    size_t length = 0;
-    if (_dupenv_s(&value, &length, key) != 0 || !value) {
-        return std::nullopt;
-    }
-    std::string copy(value);
-    std::free(value);
-    return copy;
-#else
-    const char* value = std::getenv(key);
-    if (!value) {
-        return std::nullopt;
-    }
-    return std::string(value);
-#endif
-}
+using platform::readEnvVar;
 
 struct VulkanPresentModeParseResult {
     VulkanPresentModeRequest request{VulkanPresentModeRequest::Auto};

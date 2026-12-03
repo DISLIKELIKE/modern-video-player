@@ -10,6 +10,7 @@
 #include <system_error>
 
 #include "diagnostics/diagnostic_support.h"
+#include "platform/env.h"
 #include "platform/platform_capabilities.h"
 #include "render/renderer_factory.h"
 #include "video_player.h"
@@ -265,25 +266,6 @@ bool runVulkanDiagnostics() {
         capabilities.platform == platform::PlatformKind::Linux ||
         capabilities.platform == platform::PlatformKind::Windows;
 
-    const auto read_env = [](const char* key) -> std::string {
-        if (!key || key[0] == '\0') {
-            return {};
-        }
-#if defined(_WIN32)
-        char* value = nullptr;
-        size_t length = 0;
-        if (_dupenv_s(&value, &length, key) != 0 || !value) {
-            return {};
-        }
-        std::string copy(value);
-        std::free(value);
-        return copy;
-#else
-        const char* value = std::getenv(key);
-        return value ? std::string(value) : std::string{};
-#endif
-    };
-
     bool compiled_in = false;
     bool runtime_available = false;
     for (const platform::RendererSupport& support : capabilities.renderer_support) {
@@ -295,7 +277,7 @@ bool runVulkanDiagnostics() {
     }
 
     std::string requested_renderer_override = "none";
-    const std::string raw_override = read_env("MVP_RENDERER_BACKEND");
+    const std::string raw_override = platform::readEnvVar("MVP_RENDERER_BACKEND").value_or(std::string{});
     if (!raw_override.empty()) {
         requested_renderer_override = toLower(raw_override);
     }

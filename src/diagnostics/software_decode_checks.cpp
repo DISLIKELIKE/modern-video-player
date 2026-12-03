@@ -16,6 +16,7 @@
 #include "demuxer.h"
 #include "diagnostics/diagnostic_support.h"
 #include "diagnostics/probe_report.h"
+#include "platform/env.h"
 #include "thread_safe_queue.h"
 #include "video_player.h"
 
@@ -66,37 +67,11 @@ struct SendProbeState {
     std::abort();
 }
 
-bool envFlagEnabled(const char* key) {
-    if (!key || key[0] == '\0') {
-        return false;
-    }
-#if defined(_WIN32)
-    char* raw_value = nullptr;
-    size_t raw_len = 0;
-    if (_dupenv_s(&raw_value, &raw_len, key) != 0 || !raw_value) {
-        return false;
-    }
-    std::string normalized(raw_value);
-    std::free(raw_value);
-#else
-    const char* value = std::getenv(key);
-    if (!value) {
-        return false;
-    }
-    std::string normalized(value);
-#endif
-    normalized = toLower(std::move(normalized));
-    normalized.erase(
-        std::remove_if(normalized.begin(), normalized.end(), [](unsigned char ch) { return std::isspace(ch) != 0; }),
-        normalized.end());
-    return normalized == "1" || normalized == "true" || normalized == "yes" || normalized == "on";
-}
-
 }  // namespace
 
 [[noreturn]] void runSoftwareVideoDecodeCheckAndExit(const std::string& media_file, int sample_ms) {
     const std::string p = "software-video-decode-check";
-    const bool disable_audio_output = envFlagEnabled("MVP_SOFTWARE_DECODE_CHECK_DISABLE_AUDIO");
+    const bool disable_audio_output = platform::envFlagEnabled("MVP_SOFTWARE_DECODE_CHECK_DISABLE_AUDIO");
     const char* audio_probe_mode = disable_audio_output ? "disabled" : "dummy";
     const ProbeReport probe = collectFileProbeReport(media_file);
     if (sample_ms < 1000) {

@@ -51,6 +51,7 @@ extern "C" {
 }
 
 #include "logger.h"
+#include "platform/env.h"
 #include "subtitle/subtitle_font_registry.h"
 
 namespace vp::render {
@@ -1110,26 +1111,7 @@ ColorMatrixConstants buildColorMatrix(const AVFrame* frame,
     return constants;
 }
 
-std::optional<std::string> readEnvVar(const char* key) {
-    if (!key || key[0] == '\0') {
-        return std::nullopt;
-    }
-#if defined(_WIN32)
-    char* value = nullptr;
-    size_t length = 0;
-    if (_dupenv_s(&value, &length, key) != 0 || !value) {
-        return std::nullopt;
-    }
-    std::string result(value);
-    std::free(value);
-    return result;
-#else
-    if (const char* value = std::getenv(key)) {
-        return std::string(value);
-    }
-    return std::nullopt;
-#endif
-}
+using platform::readEnvVar;
 
 std::string toLowerAscii(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {

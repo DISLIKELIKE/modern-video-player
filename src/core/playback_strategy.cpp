@@ -7,6 +7,7 @@
 #include <string>
 
 #include "decoder/decoder_factory.h"
+#include "platform/env.h"
 
 namespace vp::core {
 
@@ -17,28 +18,6 @@ std::string toLowerAscii(std::string text) {
         return static_cast<char>(std::tolower(ch));
     });
     return text;
-}
-
-std::optional<std::string> readEnvVar(const char* key) {
-    if (!key || key[0] == '\0') {
-        return std::nullopt;
-    }
-#if defined(_WIN32)
-    char* value = nullptr;
-    size_t length = 0;
-    if (_dupenv_s(&value, &length, key) != 0 || !value) {
-        return std::nullopt;
-    }
-    std::string copy(value);
-    std::free(value);
-    return copy;
-#else
-    const char* value = std::getenv(key);
-    if (!value) {
-        return std::nullopt;
-    }
-    return std::string(value);
-#endif
 }
 
 void appendRendererUnique(std::vector<render::VideoRendererType>& out, render::VideoRendererType type) {
@@ -151,7 +130,7 @@ PlaybackOpenPlan PlaybackStrategy::buildOpenPlan(const PlaybackOpenRequest& requ
 
     const auto renderer_override = request.preferences.renderer_override.has_value()
                                        ? request.preferences.renderer_override
-                                       : parseRendererOverride(readEnvVar("MVP_RENDERER_BACKEND"));
+                                       : parseRendererOverride(platform::readEnvVar("MVP_RENDERER_BACKEND"));
     const bool has_renderer_override = renderer_override.has_value();
 
     std::vector<render::VideoRendererType> renderer_candidates;
@@ -167,7 +146,7 @@ PlaybackOpenPlan PlaybackStrategy::buildOpenPlan(const PlaybackOpenRequest& requ
 
     const auto d3d11_driver_hint = request.preferences.d3d11_driver_hint.has_value()
                                        ? request.preferences.d3d11_driver_hint
-                                       : readEnvVar("MVP_D3D11_DRIVER_HINT");
+                                       : platform::readEnvVar("MVP_D3D11_DRIVER_HINT");
     const bool prefer_software_due_to_hint =
         !has_renderer_override &&
         request.platform_capabilities.platform == platform::PlatformKind::Windows &&

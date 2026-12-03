@@ -2,6 +2,8 @@
 
 #include <cstdlib>
 
+#include "platform/env.h"
+
 namespace vp::platform {
 
 ScopedEnvOverride::ScopedEnvOverride(const char* key, const std::string& value) : key_(key ? key : "") {
@@ -28,22 +30,7 @@ ScopedEnvOverride::~ScopedEnvOverride() {
 }
 
 std::string ScopedEnvOverride::get(const char* key) const {
-    if (!key || key[0] == '\0') {
-        return {};
-    }
-#if defined(_WIN32)
-    char* value = nullptr;
-    size_t len = 0;
-    if (_dupenv_s(&value, &len, key) != 0 || !value) {
-        return {};
-    }
-    std::string result(value);
-    std::free(value);
-    return result;
-#else
-    const char* value = std::getenv(key);
-    return value ? std::string(value) : std::string{};
-#endif
+    return readEnvVar(key).value_or(std::string{});
 }
 
 void ScopedEnvOverride::set(const std::string& value) {
