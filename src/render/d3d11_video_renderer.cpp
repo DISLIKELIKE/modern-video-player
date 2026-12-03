@@ -2607,6 +2607,9 @@ bool D3D11VideoRenderer::Impl::init(const VideoRendererConfig& config) {
     }
     SDL_EventState(SDL_SYSWMEVENT, SDL_ENABLE);
     SDL_SetWindowMinimumSize(window_, kMinWindowWidth, kMinWindowHeight);
+    // Hotkeys use SDL_KEYDOWN; an active IME would swallow them.
+    SDL_StopTextInput();
+    LOG_INFO("[D3D11渲染][窗口创建] 已关闭文本输入，避免输入法拦截快捷键；TextInputActive=" << (SDL_IsTextInputActive() ? 1 : 0));
 
     current_frame_ = av_frame_alloc();
     if (!current_frame_) {
@@ -4930,6 +4933,9 @@ void D3D11VideoRenderer::Impl::handleEvents() {
 #endif
             break;
         case SDL_WINDOWEVENT:
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                SDL_StopTextInput();
+            }
             if (event.window.event == SDL_WINDOWEVENT_MINIMIZED || event.window.event == SDL_WINDOWEVENT_HIDDEN) {
                 minimized_.store(true);
             } else if (event.window.event == SDL_WINDOWEVENT_MOVED ||

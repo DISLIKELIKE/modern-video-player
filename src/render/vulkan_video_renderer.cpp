@@ -1168,6 +1168,9 @@ bool VulkanVideoRenderer::init(const VideoRendererConfig& config) {
     }
     state_->window_id = SDL_GetWindowID(state_->window);
     SDL_EventState(SDL_SYSWMEVENT, SDL_ENABLE);
+    // Hotkeys use SDL_KEYDOWN; an active IME would swallow them.
+    SDL_StopTextInput();
+    LOG_INFO("[Vulkan渲染][窗口创建] 已关闭文本输入，避免输入法拦截快捷键；TextInputActive=" << (SDL_IsTextInputActive() ? 1 : 0));
 
     const VulkanPresentModeParseResult present_mode_parse =
         parseVulkanPresentModeRequest(readEnvVar("MVP_VULKAN_PRESENT_MODE"));
@@ -1645,6 +1648,8 @@ void VulkanVideoRenderer::handleEvents() {
             if (event.window.windowID == state_->window_id) {
                 if (event.window.event == SDL_WINDOWEVENT_CLOSE) {
                     state_->should_quit = true;
+                } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                    SDL_StopTextInput();
                 } else if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
                            event.window.event == SDL_WINDOWEVENT_RESIZED ||
                            event.window.event == SDL_WINDOWEVENT_RESTORED ||

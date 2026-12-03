@@ -1,5 +1,6 @@
 #include "app/playback_application.h"
 
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -30,14 +31,21 @@ namespace vp::app {
 namespace {
 
 std::unique_ptr<VideoPlayer> g_player;
+std::atomic<int> g_quit_signal{0};
 
-// Stops playback, flushes the logger and exits the process with code 0.
-void signalHandler([[maybe_unused]] int signal) {
-    if (g_player) {
-        g_player->stop();
+// Runs on the console control thread, so it must not touch the player or logger.
+void signalHandler(int signal) {
+    g_quit_signal.store(signal);
+}
+
+bool quitSignalReceived(const char* stage) {
+    const int signal = g_quit_signal.load();
+    if (signal == 0) {
+        return false;
     }
-    Logger::shutdown();
-    exit(0);
+    Logger::info(std::string("[播放应用][退出信号] 收到退出信号，转入正常退出流程；signal=") +
+                 std::to_string(signal) + "；阶段=" + stage);
+    return true;
 }
 
 bool tryResolveInteractiveMediaInput(const std::string& raw_input,
@@ -156,7 +164,7 @@ bool waitForIdlePlaylistSelection(const input::HotkeyManager& hotkey_manager,
 
     while (!quit_requested && playlist_manager.empty()) {
         idle_input_source->handleEvents();
-        if (idle_input_source->shouldQuit()) {
+        if (quitSignalReceived("空闲等待") || idle_input_source->shouldQuit()) {
             quit_requested = true;
             break;
         }
@@ -306,6 +314,10 @@ int runPlaybackApplication([[maybe_unused]] int argc,
         playlist::PlaylistManager replacement_playlist;
 
         while (!quit_requested && current_index < playlist_manager.size()) {
+            if (quitSignalReceived("打开媒体前")) {
+                quit_requested = true;
+                break;
+            }
             const playlist::PlaylistItem& item = playlist_manager.items()[current_index];
             Logger::info("Opening file: " + item.uri);
 
@@ -339,7 +351,7 @@ int runPlaybackApplication([[maybe_unused]] int argc,
             bool previous_requested = false;
             while (g_player->isPlaying() || g_player->isPaused()) {
                 g_player->pumpEvents();
-                if (g_player->consumeQuitRequest()) {
+                if (quitSignalReceived("播放循环") || g_player->consumeQuitRequest()) {
                     quit_requested = true;
                     break;
                 }

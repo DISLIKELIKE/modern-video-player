@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-02 | Ctrl+C 改为信号置标记+主循环检查；四种渲染窗口关闭文本输入（IME） | 用户确认的两项行为修复 | 编辑器诊断无错；构建/CTest/人工验证待用户执行 |
 | 2026-12-01 | T14 播放主循环迁至 app/playback_application；ScopedEnvOverride 单一实现移至 platform | main() 只保留分发；保持 mvp_app 不依赖 diagnostics | Debug/Release 构建通过；CTest 6/6；回归签名一致；播放模式新旧对照一致；人工项待用户验证 |
 | 2026-12-01 | T13 新增 mvp_app（CLI/设置）、settings_checks、renderer-fallback 迁入 backend_checks、CLI 单元测试 | 按计划拆分应用层 | Debug/Release 构建通过；CTest 6/6；回归签名一致；27 个 CLI 错误分支与 4 个检查新旧一致 |
 | 2026-12-01 | T12b 播放行为诊断迁至 playback/serial/interaction/plugin 四个模块 | 按职责拆分 main.cpp | 三批均 Debug/Release 构建通过、回归签名一致；26 例新旧 Release 对照一致 |
@@ -227,6 +228,69 @@
   两项均为行为修复，超出“行为不变”范围，待用户确认方案后实施。
   2026-12-02 用户确认：Ctrl+C 按“信号置标记 + 主循环检查后走正常退出（保存设置）”实施；输入法问题采用方案 A（关闭窗口文本输入）。
   本批尚未实施，细则见桌面交接文档 HANDOFF-modern-video-player-2026-12-02.md 第 5 节。
+  2026-12-02 已实施，详见下节「Ctrl+C 退出与输入法快捷键修复」。
+
+## Ctrl+C 退出与输入法快捷键修复（2026-12-02）
+
+任务级别：标准任务（改变运行行为，涉及并发）。方案已由用户于 2026-12-02 确认。
+
+### 需求转译
+- 目标：播放/空闲窗口状态下 Ctrl+C（SIGINT/SIGTERM）与按 Q 一样正常退出；中文输入法下按 Q 等快捷键有效。
+- 输入：控制台信号；播放窗口键盘事件。
+- 输出：退出码 0、保存 `config/player_settings.ini`、日志正常刷新；窗口不触发 IME。
+- 验收标准：控制台附加发送 Ctrl+C 连跑 3 次均退出码 0 且写出设置；中文输入法下 Q 退出、其它快捷键正常。
+- 不在范围内：播放结束不自动退出、设置文件目录未创建等既有问题；热键映射逻辑；诊断子命令。
+
+### 修改内容
+- `src/app/playback_application.cpp`：`signalHandler` 只写 `std::atomic<int> g_quit_signal`；删除其中的
+  `g_player->stop()`、`Logger::shutdown()`、`exit(0)`（替代旧逻辑，无兼容分支）。新增 `quitSignalReceived(stage)`，
+  在空闲等待循环、播放循环（每 10ms）和每次打开媒体前检查，命中即置 `quit_requested`，走与按 Q 相同的退出路径。
+- `src/render/d3d11_video_renderer.cpp`、`opengl_video_renderer.cpp`、`vulkan_video_renderer.cpp`、`src/display.cpp`（SDL 渲染器）：
+  `SDL_CreateWindow` 成功后调用 `SDL_StopTextInput()`，并在 `SDL_WINDOWEVENT_FOCUS_GAINED` 时再次调用。
+  `display.cpp` 新增 `#include "logger.h"`。未加 `SDL_HINT_IME_SHOW_UI`（停用文本输入已足够，待人工验证确认）。
+  SDL 版本 2.30.11（`external/SDL2/include/SDL2/SDL_version.h`）。
+- 读取通道：编辑器通道读取源码；编辑在 `tmp/edit-2026-12-02/**.txt` 副本上进行，校验明文/BOM/换行风格与原文件一致
+  后删除原文件并 `Move-Item` 落位；落位后 5 个文件头均非 `%TSD-Header-###%`，哈希与副本一致。
+  原文件在改前即为明文，密文备份已在上一轮存于 `encrypted-originals/`，本次未新增备份。
+
+### 当前最终逻辑
+1. 触发：SIGINT/SIGTERM → 控制台控制线程中 `g_quit_signal.store(signal)` 后立即返回。
+2. 主线程在空闲等待、播放循环、打开媒体前检查标记；命中后 `quit_requested=true`，退出循环 → `stop()/close()` →
+   `saveAppSettings` → `Logger::shutdown()` → 返回 0（已打开过媒体或空闲模式）。
+3. 已知限制：`g_player->open()` 等长时间阻塞调用期间不会中断，待其返回后在下一个检查点生效（参考知识库「中断线程」：
+   标记只在检查点被观察）。Windows 下 CRT 的 SIGINT 处理返回后进程继续运行，待验证（待用户运行确认）。
+4. 播放窗口创建后及获得焦点时关闭 SDL 文本输入；快捷键仍走 `SDL_KEYDOWN` 查表，逻辑未变。
+
+### 日志设计
+- `[播放应用][退出信号] 收到退出信号，转入正常退出流程；signal=…；阶段=空闲等待/播放循环/打开媒体前`（Info，仅主线程输出，
+  信号处理函数内不记日志）。
+- `[D3D11渲染|OpenGL渲染|Vulkan渲染|SDL渲染][窗口创建] 已关闭文本输入…；TextInputActive=0|1`（Info，每次窗口创建一条）。
+  焦点事件中不记日志，避免频繁切换时刷屏。
+
+### 边界控制
+- 已覆盖：空闲窗口状态 Ctrl+C；播放中/暂停中 Ctrl+C；播放列表切换间隙 Ctrl+C；重复信号（标记幂等）；窗口重建与重新获得焦点。
+- 不适用：ROI、工位、PLC、剔除信号等工业视觉条目（本项目为桌面播放器）。
+- 未覆盖：`open()` 阻塞期间的即时响应；诊断子命令模式（不安装信号处理，未变）。
+- 并发查阅：`LLFC-Concurrency/90-AI检索入口.md`、`28-中断线程.md`（「中断请求与共享状态」「失败背景与边界」）。
+  采用：只设置标记、由工作线程在检查点观察并自行结束，不从外部强杀；主循环为 10ms 轮询，无条件变量等待，故无需通知。
+  标记用 `std::atomic<int>`（无锁，可在信号上下文安全写入，属本人推断，未单独验证）。
+
+### 验证记录
+- AI 执行：编辑器诊断 `playback_application.cpp`、`display.cpp` 无错；`git diff --stat` 仅 5 个源文件、+52/-8 行；
+  落位文件头与哈希校验通过。
+- 待用户验证：Debug/Release 构建（`build.bat`）；CTest 6/6；回归签名对比；Ctrl+C 连续 3 次退出码 0 且写出设置；
+  中文输入法下 Q 退出、空格/方向键/F 等快捷键正常；日志中可见 `TextInputActive=0`。
+- 结论：未验证（待用户构建验证）。
+- 2026-12-03 验证结果：
+  - 用户：Debug/Release 构建完成（exe 09:11/09:22，晚于源码 12-02 22:58）；中文输入法下快捷键正常，日志 `TextInputActive=0`。
+  - AI：CTest 6/6 通过；Release 回归 `logs/after-ctrlc-ime-Release.txt` 对比基线 `SIGNATURE IDENTICAL`。
+  - AI：Ctrl+C 自动测试（`tmp/ctrlc-test/send_ctrlc.ps1`：附加播放器控制台后 `GenerateConsoleCtrlEvent(CTRL_C)`，
+    仓库根为工作目录）：播放中 3 次、空闲窗口 1 次，均退出码 0，日志含 `signal=2` 及对应阶段，
+    `config/player_settings.ini` 每次更新。修复前同法为崩溃或挂起。
+  - 用户反馈“播放中按 Ctrl+C 没有反应”：对应运行的 Release 日志（`build-vs2022-x64/Release/logs`，09:18–09:21）
+    中无 `signal=` 记录，说明进程未收到控制台 Ctrl+C。推断（待验证）：按键时键盘焦点在播放窗口而非控制台窗口；
+    播放窗口中的 Ctrl+C 是普通按键事件，不产生 SIGINT。等待用户在控制台窗口获得焦点后复测。
+  - 2026-12-03 用户复测（控制台窗口获得焦点后按 Ctrl+C）：确认可以退出。结论：通过。
 
 ## 解密与提交记录（2026-12-02）
 
@@ -257,3 +321,19 @@
   `tests/abr_tests.cpp`），已用同一通道全部解密（20/20 成功），备份覆盖写入 `encrypted-originals/`（与既有备份同路径）。
   解密后 `git status` 无内容差异；全仓复查 764 个已跟踪文件、0 个封装残留；Debug 构建 0 错误。
   至此全仓工作区源码均为明文，但编辑器保存 `.h/.cpp` 仍会重新封装。
+- 追加（2026-12-02，克隆目录解密）：用户从 GitHub 克隆到 `C:\Users\PVT01\Desktop\a\modern-video-player` 后发现 `.h/.cpp`
+  均为封装态，要求解密。核查结论：
+  1. 远端内容为明文。`origin/main = 5ad9b07`，树中 766 个文件、153 个代码文件中，`git grep -F '%TSD-Header-###%'`
+     （不加 `-I`）命中 0 个；逐文件检查 153 个代码文件首行均符合源码特征；整页大小（8192 整数倍）代码文件 0 个；
+     `raw.githubusercontent.com` 抓取 `src/main.cpp` 为 39204 字节、首行 `#include "video_player.h"`，与 blob `0a4da211` 一致。
+     全树仅 3 个文档（`AGENTS.md` 等）含该字面量，属规则原文引用。
+  2. 克隆目录密文为本机透明加密驱动在 git checkout 写入时的行为。实测（克隆目录内，测试文件已删除）：PowerShell 新建
+     `.h/.cpp/.hpp/.c/.inl`（含 19KB）均为明文；`probe.txt` 重命名为 `.h` 仍为明文；复制已加密文件保持密文；
+     git checkout 写出的 `.h/.cpp` 为密文。克隆后 `git status` 干净，说明 git 层内容未变。
+  3. 历史审计：全历史 1086 个代码文件版本中，仅 `tests/core_clock_tests.cpp`、`tests/core_frame_queue_tests.cpp`
+     两个版本（各 8192 字节）为封装态，由 `c309c82` 引入、`9560b11` 删除，当前树中已不存在；除这两个外无其他封装内容。
+     这两个 blob 仍留在历史中，是否重写历史待用户决定（未执行）。
+  4. 处理：按 12.5 同一通道解密克隆目录 153 个代码文件（77 个 `.h` + 76 个 `.cpp`），153/153 成功、失败 0；
+     密文备份在克隆目录的 `encrypted-originals/`（153 项，已忽略）。解密后 `git status` 仍干净，全仓 764 个已跟踪文件
+     0 个封装残留，文件大小与远端 blob 一致（`src/main.cpp` 39204、`include/app/cli_args.h` 1335、`src/app/cli_args.cpp` 6091）。
+     该目录缺 `external/`（未解压 `external.7z`），不具备构建条件，未做编译验证。
