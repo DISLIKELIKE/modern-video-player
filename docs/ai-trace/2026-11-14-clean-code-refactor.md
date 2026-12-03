@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-03 | T15 PlayerCore/VideoPlayer 新增 setRendererOverride 并接入 open；新增 CTest core_playback_strategy | 按计划接线显式渲染偏好 | Debug/Release 构建通过；CTest 7/7（两配置）；回归签名一致 |
 | 2026-12-03 | saveIni 写入前创建父目录；send-probe 线程改按值持有 shared_ptr 状态 | 用户要求处理已知问题 2、3 | Debug/Release 构建通过；CTest 6/6；回归签名一致；新旧对照一致 |
 | 2026-12-02 | Ctrl+C 改为信号置标记+主循环检查；四种渲染窗口关闭文本输入（IME） | 用户确认的两项行为修复 | 编辑器诊断无错；构建/CTest/人工验证待用户执行 |
 | 2026-12-01 | T14 播放主循环迁至 app/playback_application；ScopedEnvOverride 单一实现移至 platform | main() 只保留分发；保持 mvp_app 不依赖 diagnostics | Debug/Release 构建通过；CTest 6/6；回归签名一致；播放模式新旧对照一致；人工项待用户验证 |
@@ -326,7 +327,39 @@
 - 问题 2：`%TEMP%` 空目录运行新 Release 打开不存在文件 → 退出码 1（不变），`config/player_settings.ini` 已生成。
 - 问题 3：`--software-video-send-probe` 新旧 Release（`tmp/pre-T10-release`）对照：`juren-30s.mp4` 38 行、键名一致、退出码 0；
   `base_h264_aac.mp4` 各 3 次，报告行 36、退出码 2，一致（首次对照一次 40 行为已知异步日志插行抖动）。
-- 结论：通过（超时分支仅代码审查，未运行验证）。
+- 结论：通过（超时分支仅代码审查，未运行验证）。已提交 `b18d02c`（未推送）。
+
+## T15 普通播放路径显式渲染偏好接线（2026-12-03）
+
+任务级别：标准任务（新增接口与构建目标）。依据 `docs/plans/NEXT_OPTIMIZATION_FOR_GPT_2026-11-11_DETAILED.md` T15 节，用户指示“T15 开始”。
+
+### 修改前流程
+- `PlaybackPreferences::renderer_override` 已存在，但 `PlayerCore::open` 未赋值；`PlaybackStrategy` 在其为空时读 `MVP_RENDERER_BACKEND`。
+- 核实：`src/app/playback_application.cpp` 未设置 `MVP_RENDERER_BACKEND`（grep 无命中），故应用层无需改为调用新接口。
+
+### 修改内容
+- `include/core/player_core.h`/`src/core/player_core.cpp`：新增 `setRendererOverride(std::optional<VideoRendererType>)`、
+  `rendererOverride()`，成员 `renderer_override_` 由新锁 `preference_mutex_` 保护；`open()` 中在 `preferred_renderer` 之后赋值
+  `preferences.renderer_override`，有值时记 `[播放核心][渲染偏好] 使用显式渲染器覆盖；renderer=…`（Info）。
+- `include/video_player.h`/`src/video_player.cpp`：同名转发；门面保存值并在 `open()` 时与其他偏好一起下发（与 `preferred_renderer_` 同模式）。
+- 新增 `tests/playback_strategy_tests.cpp`（链接 `mvp_core`）与 CTest `core_playback_strategy`：3 例——显式 OpenGL 覆盖
+  （首项 OpenGL，reason `renderer-override-env`）、无覆盖默认顺序（D3D11, SoftwareSDL, OpenGL；`platform-default-order`）、
+  驱动提示 software（首项 SoftwareSDL；`d3d11-driver-hint-software`）。测试前清空两个环境变量，结束时恢复。
+- 未改：诊断函数中的 `ScopedEnvOverride("MVP_RENDERER_BACKEND", …)`；应用层流程。运行行为不变（无调用方设置覆盖）。
+- 加密处理：6 个文件在 `tmp/edit-T15/*.txt` 编辑后 Move-Item 落位，文件头均非 `%TSD-Header-###%`。
+
+### 边界与查阅
+- 并发：`renderer_override_` 可能由应用线程设置、`open()` 读取，`std::optional` 非原子，故用互斥锁；锁内仅拷贝，不调外部函数。
+  查阅 `LLFC-Concurrency/03-互斥和死锁.md`「锁的使用」「数据与操作边界」「失败交错」：采用 `lock_guard` 作用域管理；
+  读写各自是完整操作（整体赋值/整体拷贝），不存在“检查后再操作”的复合调用；单锁且锁内不获取其他锁，无死锁顺序问题。
+- 不适用：工业视觉条目。
+
+### 验证记录
+- 重新配置 CMake 退出码 0；Debug/Release 构建 0 错误。Debug 新出现 2 条 C4244（`d3d11_video_renderer.cpp:1226-1227`），
+  为既有代码因本轮重新编译而显示，与本次改动无关（改动位于 2607/4933 行）；Release 0 警告。
+- CTest（ctest -C Debug/Release）：7/7 通过，含 `core_playback_strategy`（3 例）。
+- 回归：`logs/after-T15-Debug.txt`、`logs/after-T15-Release.txt` 均 `SIGNATURE IDENTICAL`。
+- 结论：通过。
 
 ## 解密与提交记录（2026-12-02）
 

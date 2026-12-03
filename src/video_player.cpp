@@ -33,6 +33,7 @@ bool VideoPlayer::open(const std::string& filename) {
     }
     core_player_->setPreferHardwareDecode(prefer_hardware_decode_);
     core_player_->setPreferredRenderer(preferred_renderer_);
+    core_player_->setRendererOverride(renderer_override_);
     core_player_->clearExternalSubtitles();
     const bool ok = core_player_->open(filename);
     if (!ok) {
@@ -265,6 +266,17 @@ void VideoPlayer::setPreferredRenderer(render::VideoRendererType renderer_type) 
 
 render::VideoRendererType VideoPlayer::preferredRenderer() const {
     return preferred_renderer_;
+}
+
+void VideoPlayer::setRendererOverride(std::optional<render::VideoRendererType> value) {
+    renderer_override_ = value;
+    if (core_player_) {
+        core_player_->setRendererOverride(renderer_override_);
+    }
+}
+
+std::optional<render::VideoRendererType> VideoPlayer::rendererOverride() const {
+    return renderer_override_;
 }
 
 std::string VideoPlayer::videoRendererBackendName() const {

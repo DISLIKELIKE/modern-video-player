@@ -2131,6 +2131,11 @@ bool PlayerCore::open(const std::string& filename) {
     PlaybackPreferences preferences{};
     preferences.prefer_hardware_decode = preferHardwareDecode();
     preferences.preferred_renderer = preferredRenderer();
+    preferences.renderer_override = rendererOverride();
+    if (preferences.renderer_override.has_value()) {
+        LOG_INFO("[播放核心][渲染偏好] 使用显式渲染器覆盖；renderer="
+                 << render::RendererFactory::rendererName(*preferences.renderer_override));
+    }
 
     PlaybackOpenRequest open_request{};
     open_request.media_info = info;
@@ -4463,6 +4468,16 @@ render::VideoRendererType PlayerCore::preferredRenderer() const {
 
     return preferred_renderer_.load();
 
+}
+
+void PlayerCore::setRendererOverride(std::optional<render::VideoRendererType> value) {
+    std::lock_guard<std::mutex> lock(preference_mutex_);
+    renderer_override_ = value;
+}
+
+std::optional<render::VideoRendererType> PlayerCore::rendererOverride() const {
+    std::lock_guard<std::mutex> lock(preference_mutex_);
+    return renderer_override_;
 }
 
 

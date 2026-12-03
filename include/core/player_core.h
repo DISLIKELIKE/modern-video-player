@@ -28,6 +28,8 @@ extern "C" {
 
 #include <limits>
 
+#include <optional>
+
 #include <string>
 
 #include <thread>
@@ -537,6 +539,10 @@ public:
 
     render::VideoRendererType preferredRenderer() const;
 
+    void setRendererOverride(std::optional<render::VideoRendererType> value);
+
+    std::optional<render::VideoRendererType> rendererOverride() const;
+
     decoder::DecoderBackend videoDecoderBackend() const;
 
     std::string videoRendererBackendName() const;
@@ -1027,6 +1033,10 @@ private:
     std::atomic<bool> prefer_hardware_decode_{true};
 
     std::atomic<render::VideoRendererType> preferred_renderer_{render::VideoRendererType::Auto};
+
+    mutable std::mutex preference_mutex_;
+
+    std::optional<render::VideoRendererType> renderer_override_;
 
     std::atomic<bool> opened_{false};
 
