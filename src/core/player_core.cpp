@@ -2305,6 +2305,14 @@ bool PlayerCore::open(const std::string& filename) {
 
     clock_.reset();
 
+    // New AudioPlayer starts at full volume and clock_.reset() sets speed 1.0; re-apply saved preferences.
+    setVolume(volume_.load());
+
+    setPlaybackSpeed(speed_.load());
+
+    LOG_INFO("[播放核心][打开媒体] 已重新应用播放偏好；volume=" << volume_.load()
+             << "；speed=" << speed_.load() << "；subtitle_enabled=" << (isSubtitleEnabled() ? "true" : "false"));
+
     const bool has_audio_clock = audio_codec_ctx_ && audio_player_ && audio_player_->isInitialized();
 
     const ClockSource clock_source =

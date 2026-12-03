@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-03 | T17 VideoPlayer 去除重复状态、core_player_ 改 const；PlayerCore::open() 重新应用音量/倍速 | 按计划（用户确认行为变化与计划修正） | Debug/Release 构建通过；CTest 7/7；回归一致；专项对照一致；临时探针 PASS；人工项待用户验证 |
 | 2026-12-03 | compare_refactor_regression.ps1 取签名前拼回被日志拆开的报告行 | 用户选择插行处理方案 1 | 4 份历史插行输出转为一致；正常输出不受影响；反例仍报不一致 |
 | 2026-12-03 | T24 linux_checks.cpp 非 Linux 提前返回后的代码移入 #else；仅 Linux 辅助函数加 __linux__ 条件 | 按计划清理 C4702 | C4702 79→0；Debug/Release 构建通过；CTest 7/7；回归一致；5 个 Linux 检查新旧输出逐字节一致 |
 | 2026-12-03 | 回归插行频率调查（仅调查，未改代码） | 用户要求 | 见「回归日志插行调查」节 |
@@ -436,7 +437,59 @@
   5 个 `--linux-*` 检查 × 2 种输入（正常文件/不存在文件）× Debug/Release，与 `tmp/pre-T10-release` 旧版输出逐行一致、
   退出码均为 2；CTest 两配置 7/7；回归 `logs/after-T24-Debug.txt`、`logs/after-T24-Release.txt` 均 `SIGNATURE IDENTICAL`。
 - 未验证：Linux 下编译与运行（本机无 Linux 环境）；Linux 分支源码未改动，风险低。
-- 结论：通过（Linux 平台待验证）。
+- 结论：通过（Linux 平台待验证）。已提交 `e0bcc80`（含对比脚本，未推送）。
+
+## T17 VideoPlayer 门面去除重复状态（2026-12-03）
+
+任务级别：标准任务（改变运行行为）。实施前已向用户提交冲突说明并获确认。
+
+### 修改前流程与问题
+- `VideoPlayer` 缓存 `volume_`、`playback_speed_`、`prefer_hardware_decode_`、`preferred_renderer_`、`renderer_override_`、
+  `subtitle_enabled_`；热键经 `PlayerCore::pumpEvents`（`player_core.cpp` 约 3231–3275 行）只改 PlayerCore，缓存不变。
+- 后果（代码推导）：① `VideoPlayer::open()` 用旧缓存覆盖 PlayerCore，热键调过的音量/倍速/字幕开关在切换下一项时被还原；
+  ② 应用退出保存设置读门面 `getVolume()/getPlaybackSpeed()`，热键调整从未写入 `player_settings.ini`。
+- 计划修正：计划要求直接删除 `open()` 中的重新下发，但 `PlayerCore::open()` 新建 `AudioPlayer`（`volume_{1.0f}`）并调用
+  `clock_.reset()`（`speed_=1.0`），只删不补会使实际音量/倍速与报告值不一致。用户选择在 PlayerCore::open() 内重新应用。
+
+### 修改内容
+- `include/video_player.h`：删除上述 6 个缓存成员（含 T15 加的 `renderer_override_`）；`core_player_` 改为
+  `const std::unique_ptr<core::PlayerCore>`；内联字幕转发方法去掉判空。保留 `playing_/paused_/current_time_`（回调驱动，不在范围）和
+  外部字幕 `subtitle_path_/subtitle_items_`。
+- `src/video_player.cpp`：对应 setter/getter 直接转发 PlayerCore（裁剪由 PlayerCore 完成，范围相同）；`open()` 只保留
+  `clearExternalSubtitles` 与外部字幕重新下发；删除永不执行的 `if (!core_player_) make_unique` 与全部 `core_player_ ? … :` 判空；
+  `hotkeyManager()` 删除不再需要的静态兆底对象。
+- `src/core/player_core.cpp` `open()`：`clock_.reset()` 后调用 `setVolume(volume_.load())`、`setPlaybackSpeed(speed_.load())`，
+  新增 Info 日志 `[播放核心][打开媒体] 已重新应用播放偏好；volume=…；speed=…；subtitle_enabled=…`。
+  字幕开关 `subtitle_enabled_` 在 PlayerCore 内跨 open 保留（open/close 未重置，已核实），无需重新应用。
+- 前提核实：`PlayerCore::setVolume/setPlaybackSpeed/setSubtitleEnabled/setPreferHardwareDecode/setPreferredRenderer` 在未 open 时
+  只写成员（`audio_player_`、`render_overlay_sink_` 均有判空），不访问空指针；全仓无 VideoPlayer 赋值/移动，`const` 成员不影响编译。
+- 加密处理：3 个文件在 `tmp/edit-T17/*.txt` 编辑后 Move-Item 落位，文件头非 `%TSD-Header-###%`。
+
+### 当前最终逻辑
+1. 音量、倍速、字幕开关、硬解偏好、渲染偏好/覆盖只保存在 PlayerCore 一处；门面读写均直达 PlayerCore。
+2. 每次 `PlayerCore::open()` 成功前，把已保存的音量、倍速应用到新音频设备与重置后的时钟。
+3. 热键调整跨播放列表项保持；退出时保存的是实际生效值。
+
+### 边界与查阅
+- 已覆盖：未 open 时设置；连续两次 open/close；超范围值裁剪（音量 5.0→1.0、倍速 0.1→0.5，与原门面裁剪范围一致）。
+- 并发：`volume_`/`speed_` 为 atomic；`subtitle_enabled_` 由 `subtitle_mutex_` 保护，门面改为通过加锁接口读取，比原门面非原子 bool 更安全。
+- C++/Qt 知识库（AGENTS 第 17 节）：读取 `CppQt_KnowledgeBase/90-AI上下文包/AI编码指令.md`（八条禁令、六个模式、自检顺序）
+  与 `50-反模式清单/50-反模式速查表.md`。逐项自查：①无 bool 关键语义参数新增；②无多同类型裸标量参数新增；③④⑤⑨不适用（无 Qt、
+  无借用对象）；⑥`VideoPlayer` 非 Pimpl，析构已在 .cpp 定义；⑦未引入 `shared_ptr`；⑧可能无值仍用 `std::optional`（`rendererOverride`）；
+  ⑩无 volatile。所有权：`core_player_` 为唯一所有者 `unique_ptr`，改为 `const` 后构造即确定、生命周期与门面一致，符合“默认 unique_ptr、RAII”。
+- 未发现既有问题（记录不修）：临时探针测得倍速 1.5 时音频时钟下媒体推进仍约 1.0x（每 2s 推进 2.01/2.03s），
+  `Clock::setSpeed` 只影响 System 时钟源，音频无变速（atempo）处理。与 T17 无关，旧版同样存在（推断，未用旧 exe 实测）。
+
+### 验证记录
+- Debug/Release 构建退出码 0，无新增警告。CTest 两配置 7/7；回归 `logs/after-T17-Debug.txt`、`-Release.txt` 均 `SIGNATURE IDENTICAL`。
+- 专项（新旧 Release 对照）：`--settings-persistence-check`、`--interaction-freeze-check` PASS/0 键一致；`--delay-adjust-check` PASS/0，
+  逐行对比无差异（首次键序列不等为日志插行，复测一致）；`--ui-interaction-check`、`--core-playback-behavior-check` FAIL/2，
+  与基线和旧版一致（既有结果）。
+- 临时探针（`tmp/t17-probe/probe.cpp`，链接已构建的 Release `mvp_core`，未加入仓库构建）：未 open 时设音量 0.3、倍速 1.5、
+  字幕关 → 连续两轮 open/play/close，两轮读取均为 0.30/1.50/0；裁剪正确；`result=PASS`。
+- 待用户验证（人工）：播放中按 `+`/`-` 改音量后 PageDown 切下一项，音量保持；退出后 `config/player_settings.ini` 的
+  `player.volume_percent` 为调整后的值。
+- 结论：自动验证通过；人工项待用户验证。
 
 ## 解密与提交记录（2026-12-02）
 

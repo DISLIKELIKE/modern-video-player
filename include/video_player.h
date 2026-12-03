@@ -76,57 +76,46 @@ public:
     const std::string& externalSubtitlePath() const;
     size_t externalSubtitleCount() const;
     std::vector<subtitle::EmbeddedSubtitleTrackInfo> embeddedSubtitleTracks() const {
-        return core_player_ ? core_player_->embeddedSubtitleTracks() : std::vector<subtitle::EmbeddedSubtitleTrackInfo>{};
+        return core_player_->embeddedSubtitleTracks();
     }
     int selectedEmbeddedSubtitleStreamIndex() const {
-        return core_player_ ? core_player_->selectedEmbeddedSubtitleStreamIndex() : -1;
+        return core_player_->selectedEmbeddedSubtitleStreamIndex();
     }
     bool selectEmbeddedSubtitleStream(int stream_index) {
-        return core_player_ ? core_player_->selectEmbeddedSubtitleStream(stream_index) : false;
+        return core_player_->selectEmbeddedSubtitleStream(stream_index);
     }
     bool cycleEmbeddedSubtitleTrack(int direction) {
-        return core_player_ ? core_player_->cycleEmbeddedSubtitleTrack(direction) : false;
+        return core_player_->cycleEmbeddedSubtitleTrack(direction);
     }
     void setPreferredEmbeddedSubtitleStreamIndex(int stream_index) {
-        if (core_player_) {
-            core_player_->setPreferredEmbeddedSubtitleStreamIndex(stream_index);
-        }
+        core_player_->setPreferredEmbeddedSubtitleStreamIndex(stream_index);
     }
     int preferredEmbeddedSubtitleStreamIndex() const {
-        return core_player_ ? core_player_->preferredEmbeddedSubtitleStreamIndex() : -1;
+        return core_player_->preferredEmbeddedSubtitleStreamIndex();
     }
     void setEmbeddedSubtitleSelectionPolicy(const subtitle::EmbeddedSubtitleSelectionPolicy& policy) {
-        if (core_player_) {
-            core_player_->setEmbeddedSubtitleSelectionPolicy(policy);
-        }
+        core_player_->setEmbeddedSubtitleSelectionPolicy(policy);
     }
     subtitle::EmbeddedSubtitleSelectionPolicy embeddedSubtitleSelectionPolicy() const {
-        return core_player_ ? core_player_->embeddedSubtitleSelectionPolicy()
-                            : subtitle::EmbeddedSubtitleSelectionPolicy{};
+        return core_player_->embeddedSubtitleSelectionPolicy();
     }
     std::string activeSubtitleSourcePath() const {
-        return core_player_ ? core_player_->activeSubtitleSourcePath() : std::string{};
+        return core_player_->activeSubtitleSourcePath();
     }
     size_t activeSubtitleItemCount() const {
-        return core_player_ ? core_player_->activeSubtitleItemCount() : 0U;
+        return core_player_->activeSubtitleItemCount();
     }
     void setSubtitleEnabled(bool enabled);
     bool isSubtitleEnabled() const;
     bool toggleSubtitleEnabled();
 
 private:
-    std::unique_ptr<core::PlayerCore> core_player_;
+    const std::unique_ptr<core::PlayerCore> core_player_;
     std::atomic<bool> playing_{false};
     std::atomic<bool> paused_{false};
     std::atomic<double> current_time_{0.0};
-    float volume_{1.0f};
-    double playback_speed_{1.0};
-    bool prefer_hardware_decode_{true};
-    render::VideoRendererType preferred_renderer_{render::VideoRendererType::Auto};
-    std::optional<render::VideoRendererType> renderer_override_;
     std::string subtitle_path_;
     std::vector<subtitle::SubtitleItem> subtitle_items_;
-    bool subtitle_enabled_{true};
 };
 
 }  // namespace vp
