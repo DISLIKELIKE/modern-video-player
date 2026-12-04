@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T18 PlayerCore 37 个诊断计数器收拢为 RuntimeCounters | 按计划 | Debug/Release 构建通过；CTest 8/8；回归一致；3 项检查报告键与 [diag:] 键序列与旧版一致 |
 | 2026-12-04 | 中文路径拖放/打开修复；单文件展开为同目录播放列表；首末项 PageUp/PageDown 停留 | 用户反馈（T17 人工验证时发现） | Debug/Release 构建通过；CTest 8/8；回归一致；端到端按键驱动通过 |
 | 2026-12-03 | T17 VideoPlayer 去除重复状态、core_player_ 改 const；PlayerCore::open() 重新应用音量/倍速 | 按计划（用户确认行为变化与计划修正） | Debug/Release 构建通过；CTest 7/7；回归一致；专项对照一致；临时探针 PASS；人工项待用户验证 |
 | 2026-12-03 | compare_refactor_regression.ps1 取签名前拼回被日志拆开的报告行 | 用户选择插行处理方案 1 | 4 份历史插行输出转为一致；正常输出不受影响；反例仍报不一致 |
@@ -534,7 +535,28 @@
   `a10.mp4`、`a2.mp4`、`巨人 - 副本.mp4`，命令行打开 `a2.mp4` → 展开 3 项起始 0；PageDown×3 依次打开 a10、巨人 - 副本、
   第 3 次记录“已是最后一项”且继续播放；按 Q 退出码 0。直接打开中文文件名 → 起始序号 2、打开成功。
 - 待用户验证：窗口拖入中文文件名（拖放路径来自 SDL 事件，未自动化）。
-- 结论：自动验证通过；拖放中文文件待用户确认。
+- 结论：自动验证通过；拖放中文文件待用户确认。已提交 `0ed02fc`（未推送）。
+
+## T18 PlayerCore 诊断计数器收拢（2026-12-04）
+
+任务级别：标准任务（行为不变重构）。依据计划文档 T18 节。
+
+- 修改前：`include/core/player_core.h` 中 `demux_video_packets_` 至 `illegal_pipeline_transitions_` 共 37 个 `std::atomic` 成员；
+  `resetDiagnostics` 逐个 `store`，`getDiagnosticsSnapshot` 逐个 `load`，全文件引用 157 处；其他文件无直接访问（已检索）。
+- 修改（脚本化机械替换，脚本 `tmp/t18/apply.ps1` 执行后已删除）：
+  1. 新增私有 `struct RuntimeCounters`，37 个成员原样移入（类型、初值不变，去掉尾部下划线；`video_send_packet_last_ret` 初值仍为
+     `std::numeric_limits<int>::min()`）；成员 `counters_`。
+  2. `RuntimeCounters::reset()`（`video_send_packet_last_ret` 置 `kVideoSendPacketRetNotSet`）与 `fillSnapshot()`；
+     `resetDiagnostics` 中 37 条 store 改为一次 `counters_.reset()`，其余语句（渲染器/队列 reset、时间戳）不变。
+  3. `getDiagnosticsSnapshot` 中第一条计数器赋值处改为 `counters_.fillSnapshot(snapshot)`；原先分在后段的失败计数与耗时
+     total/max 赋值一并由其完成（均为独立 load，提前读取不影响数值语义）；`runtime_drop_total` 等派生字段仍在其后计算。
+  4. 其余 `xxx_.fetch_add/load/store` 改为 `counters_.xxx`；`maybeLogDiagnostics` 的 `[diag:` 输出格式与字段顺序未改。
+- 加密处理：两文件在 `tmp/t18/*.txt` 改写后 Move-Item 落位，文件头非 `%TSD-Header-###%`。
+- 验证：Debug/Release 构建退出码 0，无新增警告；CTest 两配置 8/8；回归 `logs/after-T18-Debug.txt`/`-Release.txt` 一致；
+  与 `tmp/pre-T10-release` 旧版对照：`--performance-log-check`（169 键）、`--forced-failsession-check`（19 键）、
+  `--close-reopen-serial-check`（26 键）退出码、报告键集合一致，输出中 `[diag:` 行的键名序列一致。
+- 并发：计数器仍为各自独立的 atomic，读写方式与内存序未变，未引入锁。
+- 结论：通过。
 
 ## 解密与提交记录（2026-12-02）
 

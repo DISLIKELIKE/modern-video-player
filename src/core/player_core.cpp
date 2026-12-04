@@ -1032,7 +1032,7 @@ bool PlayerCore::transitionSessionState(SessionState next, const char* reason) {
 
         if (!can_transition(previous, next)) {
 
-            illegal_session_transitions_.fetch_add(1);
+            counters_.illegal_session_transitions.fetch_add(1);
 
             LOG_WARNING("PlayerCore illegal session transition: " << state_name(previous)
 
@@ -1168,7 +1168,7 @@ bool PlayerCore::transitionRunState(RunState next, const char* reason) {
 
         if (!can_transition(previous, next)) {
 
-            illegal_run_transitions_.fetch_add(1);
+            counters_.illegal_run_transitions.fetch_add(1);
 
             LOG_WARNING("PlayerCore illegal run transition: " << state_name(previous)
 
@@ -1291,7 +1291,7 @@ bool PlayerCore::transitionPipelinePhase(PipelinePhase next, const char* reason)
 
         if (!can_transition(previous, next)) {
 
-            illegal_pipeline_transitions_.fetch_add(1);
+            counters_.illegal_pipeline_transitions.fetch_add(1);
 
             LOG_WARNING("PlayerCore illegal pipeline transition: " << phase_name(previous)
 
@@ -2767,7 +2767,7 @@ bool PlayerCore::renderPausedFrameAtOrAfter(double target_seconds) {
 
         if (!isAcceptedTimelineSerial(frame.serial)) {
 
-            stale_paused_render_frames_dropped_.fetch_add(1);
+            counters_.stale_paused_render_frames_dropped.fetch_add(1);
 
             continue;
 
@@ -4019,61 +4019,7 @@ DiagnosticsSnapshot PlayerCore::getDiagnosticsSnapshot() const {
 
     snapshot.audio_packet_queue_generation = audio_packet_queue_ ? audio_packet_queue_->generation() : 0;
 
-    snapshot.demux_video_packets = demux_video_packets_.load();
-
-    snapshot.demux_audio_packets = demux_audio_packets_.load();
-
-    snapshot.demux_push_retries = demux_push_retries_.load();
-
-    snapshot.demux_dropped_packets = demux_dropped_packets_.load();
-
-    snapshot.demux_ignored_packets = demux_ignored_packets_.load();
-
-    snapshot.demux_queue_drop_packets = demux_queue_drop_packets_.load();
-
-    snapshot.decode_video_ok = decode_video_ok_.load();
-
-    snapshot.decode_audio_ok = decode_audio_ok_.load();
-
-    snapshot.stale_video_packets_dropped = stale_video_packets_dropped_.load();
-
-    snapshot.stale_audio_packets_dropped = stale_audio_packets_dropped_.load();
-
-    snapshot.stale_video_frames_dropped = stale_video_frames_dropped_.load();
-
-    snapshot.stale_audio_frames_dropped = stale_audio_frames_dropped_.load();
-
-    snapshot.stale_audio_submit_frames_dropped = stale_audio_submit_frames_dropped_.load();
-
-    snapshot.stale_render_frames_dropped = stale_render_frames_dropped_.load();
-
-    snapshot.stale_paused_render_frames_dropped = stale_paused_render_frames_dropped_.load();
-
-    snapshot.video_packet_dequeue_count = video_packet_dequeue_count_.load();
-
-    snapshot.video_send_packet_ok = video_send_packet_ok_.load();
-
-    snapshot.video_send_packet_last_ret = video_send_packet_last_ret_.load();
-
-    snapshot.decode_video_send_eagain = decode_video_send_eagain_.load();
-
-    snapshot.decode_audio_send_eagain = decode_audio_send_eagain_.load();
-
-    snapshot.video_decoder_drain_signals = video_decoder_drain_signals_.load();
-
-    snapshot.audio_decoder_drain_signals = audio_decoder_drain_signals_.load();
-
-    snapshot.video_native_output_frames = video_native_output_frames_.load();
-
-    snapshot.video_copy_back_frames = video_copy_back_frames_.load();
-
-    snapshot.video_swscale_frames = video_swscale_frames_.load();
-
-    snapshot.video_filter_blocked_native_frames = video_filter_blocked_native_frames_.load();
-
-    snapshot.audio_submitted_frames = audio_submitted_frames_.load();
-
-    snapshot.render_frames = render_frames_.load();
+    counters_.fillSnapshot(snapshot);
 
 
 
@@ -4109,16 +4055,6 @@ DiagnosticsSnapshot PlayerCore::getDiagnosticsSnapshot() const {
 
     snapshot.scheduler_render_restart_limit_hits = scheduler_stats.render_restart_limit_hits;
 
-    snapshot.runtime_failure_stop_requests = runtime_failure_stop_requests_.load();
-
-    snapshot.runtime_failure_fail_sessions = runtime_failure_fail_sessions_.load();
-
-    snapshot.illegal_session_transitions = illegal_session_transitions_.load();
-
-    snapshot.illegal_run_transitions = illegal_run_transitions_.load();
-
-    snapshot.illegal_pipeline_transitions = illegal_pipeline_transitions_.load();
-
     snapshot.runtime_drop_total = snapshot.demux_queue_drop_packets +
                                   snapshot.stale_video_packets_dropped +
                                   snapshot.stale_audio_packets_dropped +
@@ -4141,14 +4077,6 @@ DiagnosticsSnapshot PlayerCore::getDiagnosticsSnapshot() const {
             << ",late_render=" << snapshot.scheduler_late_drops;
         snapshot.runtime_drop_summary = oss.str();
     }
-
-    snapshot.video_copy_back_time_us_total = video_copy_back_time_us_total_.load();
-
-    snapshot.video_swscale_time_us_total = video_swscale_time_us_total_.load();
-
-    snapshot.video_copy_back_time_us_max = video_copy_back_time_us_max_.load();
-
-    snapshot.video_swscale_time_us_max = video_swscale_time_us_max_.load();
 
     const render::RendererDiagnostics renderer_diagnostics =
 
@@ -5890,13 +5818,13 @@ bool PlayerCore::prepareVideoOutputFrame(AVFrame* decoded_frame, VideoFrame& out
 
     if (renderer_supports_native && video_filters_enabled) {
 
-        video_filter_blocked_native_frames_.fetch_add(1);
+        counters_.video_filter_blocked_native_frames.fetch_add(1);
 
     }
 
     if (renderer_accepts_native) {
 
-        video_native_output_frames_.fetch_add(1);
+        counters_.video_native_output_frames.fetch_add(1);
 
         return true;
 
@@ -5940,11 +5868,11 @@ bool PlayerCore::prepareVideoOutputFrame(AVFrame* decoded_frame, VideoFrame& out
 
                                                                 .count());
 
-        video_copy_back_frames_.fetch_add(1);
+        counters_.video_copy_back_frames.fetch_add(1);
 
-        video_copy_back_time_us_total_.fetch_add(copy_back_us);
+        counters_.video_copy_back_time_us_total.fetch_add(copy_back_us);
 
-        updateMaxAtomic(video_copy_back_time_us_max_, copy_back_us);
+        updateMaxAtomic(counters_.video_copy_back_time_us_max, copy_back_us);
 
         src_frame = software_frame;
 
@@ -6018,11 +5946,11 @@ bool PlayerCore::prepareVideoOutputFrame(AVFrame* decoded_frame, VideoFrame& out
 
                                                                   .count());
 
-            video_swscale_frames_.fetch_add(1);
+            counters_.video_swscale_frames.fetch_add(1);
 
-            video_swscale_time_us_total_.fetch_add(swscale_us);
+            counters_.video_swscale_time_us_total.fetch_add(swscale_us);
 
-            updateMaxAtomic(video_swscale_time_us_max_, swscale_us);
+            updateMaxAtomic(counters_.video_swscale_time_us_max, swscale_us);
 
         }
 
@@ -6559,7 +6487,7 @@ void PlayerCore::startDemuxThread() {
 
                         }
 
-                        demux_push_retries_.fetch_add(1);
+                        counters_.demux_push_retries.fetch_add(1);
 
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
@@ -6569,7 +6497,7 @@ void PlayerCore::startDemuxThread() {
 
                 if (queued) {
 
-                    demux_video_packets_.fetch_add(1);
+                    counters_.demux_video_packets.fetch_add(1);
 
                 }
 
@@ -6589,7 +6517,7 @@ void PlayerCore::startDemuxThread() {
 
                         }
 
-                        demux_push_retries_.fetch_add(1);
+                        counters_.demux_push_retries.fetch_add(1);
 
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
@@ -6599,7 +6527,7 @@ void PlayerCore::startDemuxThread() {
 
                 if (queued) {
 
-                    demux_audio_packets_.fetch_add(1);
+                    counters_.demux_audio_packets.fetch_add(1);
 
                 }
 
@@ -6609,15 +6537,15 @@ void PlayerCore::startDemuxThread() {
 
             if (!queued) {
 
-                demux_dropped_packets_.fetch_add(1);
+                counters_.demux_dropped_packets.fetch_add(1);
 
                 if (targeted_stream) {
 
-                    demux_queue_drop_packets_.fetch_add(1);
+                    counters_.demux_queue_drop_packets.fetch_add(1);
 
                 } else {
 
-                    demux_ignored_packets_.fetch_add(1);
+                    counters_.demux_ignored_packets.fetch_add(1);
 
                 }
 
@@ -6743,7 +6671,7 @@ void PlayerCore::startAudioConsumer() {
 
             if (!isAcceptedTimelineSerial(frame.serial)) {
 
-                stale_audio_submit_frames_dropped_.fetch_add(1);
+                counters_.stale_audio_submit_frames_dropped.fetch_add(1);
 
                 maybeLogDiagnostics("audio-stale");
 
@@ -6769,7 +6697,7 @@ void PlayerCore::startAudioConsumer() {
 
             audio_player_->play(frame.samples, delayed_pts);
 
-            audio_submitted_frames_.fetch_add(1);
+            counters_.audio_submitted_frames.fetch_add(1);
 
             maybeLogDiagnostics("audio-play");
 
@@ -7220,7 +7148,7 @@ bool PlayerCore::handleRuntimeFailure(ErrorCode code,
 
             applyStopRequestSideEffects(reason);
 
-            runtime_failure_stop_requests_.fetch_add(1);
+            counters_.runtime_failure_stop_requests.fetch_add(1);
 
         }
 
@@ -7234,7 +7162,7 @@ bool PlayerCore::handleRuntimeFailure(ErrorCode code,
 
     case FailureRecoveryPolicy::FailSession: {
 
-        runtime_failure_fail_sessions_.fetch_add(1);
+        counters_.runtime_failure_fail_sessions.fetch_add(1);
 
         armDeferredFailSession(code, message, reason);
 
@@ -7252,7 +7180,7 @@ bool PlayerCore::handleRuntimeFailure(ErrorCode code,
 
             applyStopRequestSideEffects(reason);
 
-            runtime_failure_stop_requests_.fetch_add(1);
+            counters_.runtime_failure_stop_requests.fetch_add(1);
 
         }
 
@@ -7354,81 +7282,88 @@ void PlayerCore::reapCompletedWorkers() {
 
 /// 重置链路诊断计数器，为新一轮播放或 seek 观察窗口做准备。
 
+void PlayerCore::RuntimeCounters::reset() {
+    demux_video_packets.store(0);
+    demux_audio_packets.store(0);
+    demux_push_retries.store(0);
+    demux_dropped_packets.store(0);
+    demux_ignored_packets.store(0);
+    demux_queue_drop_packets.store(0);
+    decode_video_ok.store(0);
+    decode_audio_ok.store(0);
+    stale_video_packets_dropped.store(0);
+    stale_audio_packets_dropped.store(0);
+    stale_video_frames_dropped.store(0);
+    stale_audio_frames_dropped.store(0);
+    stale_audio_submit_frames_dropped.store(0);
+    stale_render_frames_dropped.store(0);
+    stale_paused_render_frames_dropped.store(0);
+    video_packet_dequeue_count.store(0);
+    video_send_packet_ok.store(0);
+    video_send_packet_last_ret.store(kVideoSendPacketRetNotSet);
+    decode_video_send_eagain.store(0);
+    decode_audio_send_eagain.store(0);
+    video_decoder_drain_signals.store(0);
+    audio_decoder_drain_signals.store(0);
+    video_native_output_frames.store(0);
+    video_copy_back_frames.store(0);
+    video_swscale_frames.store(0);
+    video_filter_blocked_native_frames.store(0);
+    audio_submitted_frames.store(0);
+    render_frames.store(0);
+    video_copy_back_time_us_total.store(0);
+    video_swscale_time_us_total.store(0);
+    video_copy_back_time_us_max.store(0);
+    video_swscale_time_us_max.store(0);
+    runtime_failure_stop_requests.store(0);
+    runtime_failure_fail_sessions.store(0);
+    illegal_session_transitions.store(0);
+    illegal_run_transitions.store(0);
+    illegal_pipeline_transitions.store(0);
+}
+
+void PlayerCore::RuntimeCounters::fillSnapshot(DiagnosticsSnapshot& out) const {
+    out.demux_video_packets = demux_video_packets.load();
+    out.demux_audio_packets = demux_audio_packets.load();
+    out.demux_push_retries = demux_push_retries.load();
+    out.demux_dropped_packets = demux_dropped_packets.load();
+    out.demux_ignored_packets = demux_ignored_packets.load();
+    out.demux_queue_drop_packets = demux_queue_drop_packets.load();
+    out.decode_video_ok = decode_video_ok.load();
+    out.decode_audio_ok = decode_audio_ok.load();
+    out.stale_video_packets_dropped = stale_video_packets_dropped.load();
+    out.stale_audio_packets_dropped = stale_audio_packets_dropped.load();
+    out.stale_video_frames_dropped = stale_video_frames_dropped.load();
+    out.stale_audio_frames_dropped = stale_audio_frames_dropped.load();
+    out.stale_audio_submit_frames_dropped = stale_audio_submit_frames_dropped.load();
+    out.stale_render_frames_dropped = stale_render_frames_dropped.load();
+    out.stale_paused_render_frames_dropped = stale_paused_render_frames_dropped.load();
+    out.video_packet_dequeue_count = video_packet_dequeue_count.load();
+    out.video_send_packet_ok = video_send_packet_ok.load();
+    out.video_send_packet_last_ret = video_send_packet_last_ret.load();
+    out.decode_video_send_eagain = decode_video_send_eagain.load();
+    out.decode_audio_send_eagain = decode_audio_send_eagain.load();
+    out.video_decoder_drain_signals = video_decoder_drain_signals.load();
+    out.audio_decoder_drain_signals = audio_decoder_drain_signals.load();
+    out.video_native_output_frames = video_native_output_frames.load();
+    out.video_copy_back_frames = video_copy_back_frames.load();
+    out.video_swscale_frames = video_swscale_frames.load();
+    out.video_filter_blocked_native_frames = video_filter_blocked_native_frames.load();
+    out.audio_submitted_frames = audio_submitted_frames.load();
+    out.render_frames = render_frames.load();
+    out.video_copy_back_time_us_total = video_copy_back_time_us_total.load();
+    out.video_swscale_time_us_total = video_swscale_time_us_total.load();
+    out.video_copy_back_time_us_max = video_copy_back_time_us_max.load();
+    out.video_swscale_time_us_max = video_swscale_time_us_max.load();
+    out.runtime_failure_stop_requests = runtime_failure_stop_requests.load();
+    out.runtime_failure_fail_sessions = runtime_failure_fail_sessions.load();
+    out.illegal_session_transitions = illegal_session_transitions.load();
+    out.illegal_run_transitions = illegal_run_transitions.load();
+    out.illegal_pipeline_transitions = illegal_pipeline_transitions.load();
+}
 void PlayerCore::resetDiagnostics() {
 
-    demux_video_packets_.store(0);
-
-    demux_audio_packets_.store(0);
-
-    demux_push_retries_.store(0);
-
-    demux_dropped_packets_.store(0);
-
-    demux_ignored_packets_.store(0);
-
-    demux_queue_drop_packets_.store(0);
-
-    decode_video_ok_.store(0);
-
-    decode_audio_ok_.store(0);
-
-    stale_video_packets_dropped_.store(0);
-
-    stale_audio_packets_dropped_.store(0);
-
-    stale_video_frames_dropped_.store(0);
-
-    stale_audio_frames_dropped_.store(0);
-
-    stale_audio_submit_frames_dropped_.store(0);
-
-    stale_render_frames_dropped_.store(0);
-
-    stale_paused_render_frames_dropped_.store(0);
-
-    video_packet_dequeue_count_.store(0);
-
-    video_send_packet_ok_.store(0);
-
-    video_send_packet_last_ret_.store(kVideoSendPacketRetNotSet);
-
-    decode_video_send_eagain_.store(0);
-
-    decode_audio_send_eagain_.store(0);
-
-    video_decoder_drain_signals_.store(0);
-
-    audio_decoder_drain_signals_.store(0);
-
-    video_native_output_frames_.store(0);
-
-    video_copy_back_frames_.store(0);
-
-    video_swscale_frames_.store(0);
-
-    video_filter_blocked_native_frames_.store(0);
-
-    audio_submitted_frames_.store(0);
-
-    render_frames_.store(0);
-
-    video_copy_back_time_us_total_.store(0);
-
-    video_swscale_time_us_total_.store(0);
-
-    video_copy_back_time_us_max_.store(0);
-
-    video_swscale_time_us_max_.store(0);
-
-    runtime_failure_stop_requests_.store(0);
-
-    runtime_failure_fail_sessions_.store(0);
-
-    illegal_session_transitions_.store(0);
-
-    illegal_run_transitions_.store(0);
-
-    illegal_pipeline_transitions_.store(0);
+    counters_.reset();
 
     if (video_renderer_) {
 
@@ -7511,61 +7446,61 @@ void PlayerCore::maybeLogDiagnostics(const char* source_tag) {
 
                      << " ended=" << endedReasonName(core_snapshot.ended_reason)
 
-                     << " demux(v=" << demux_video_packets_.load()
+                     << " demux(v=" << counters_.demux_video_packets.load()
 
-                     << ",a=" << demux_audio_packets_.load()
+                     << ",a=" << counters_.demux_audio_packets.load()
 
-                     << ",retry=" << demux_push_retries_.load()
+                     << ",retry=" << counters_.demux_push_retries.load()
 
-                     << ",drop=" << demux_dropped_packets_.load()
+                     << ",drop=" << counters_.demux_dropped_packets.load()
 
-                     << ",ignore=" << demux_ignored_packets_.load()
+                     << ",ignore=" << counters_.demux_ignored_packets.load()
 
-                     << ",qdrop=" << demux_queue_drop_packets_.load() << ")"
+                     << ",qdrop=" << counters_.demux_queue_drop_packets.load() << ")"
 
                      << " pkt_q(v=" << video_pkt_q << ",a=" << audio_pkt_q << ")"
 
-                     << " dec(core v=" << decode_video_ok_.load()
+                     << " dec(core v=" << counters_.decode_video_ok.load()
 
-                     << ",a=" << decode_audio_ok_.load()
+                     << ",a=" << counters_.decode_audio_ok.load()
 
-                     << ",stale_v_pkt=" << stale_video_packets_dropped_.load()
+                     << ",stale_v_pkt=" << counters_.stale_video_packets_dropped.load()
 
-                     << ",stale_a_pkt=" << stale_audio_packets_dropped_.load()
+                     << ",stale_a_pkt=" << counters_.stale_audio_packets_dropped.load()
 
-                     << ",stale_v_frm=" << stale_video_frames_dropped_.load()
+                     << ",stale_v_frm=" << counters_.stale_video_frames_dropped.load()
 
-                     << ",stale_a_frm=" << stale_audio_frames_dropped_.load()
+                     << ",stale_a_frm=" << counters_.stale_audio_frames_dropped.load()
 
-                     << ",stale_a_submit=" << stale_audio_submit_frames_dropped_.load()
+                     << ",stale_a_submit=" << counters_.stale_audio_submit_frames_dropped.load()
 
-                     << ",stale_render=" << stale_render_frames_dropped_.load()
+                     << ",stale_render=" << counters_.stale_render_frames_dropped.load()
 
-                     << ",stale_pause_render=" << stale_paused_render_frames_dropped_.load()
+                     << ",stale_pause_render=" << counters_.stale_paused_render_frames_dropped.load()
 
-                     << ",fail_stop=" << runtime_failure_stop_requests_.load()
+                     << ",fail_stop=" << counters_.runtime_failure_stop_requests.load()
 
-                     << ",fail_session=" << runtime_failure_fail_sessions_.load()
+                     << ",fail_session=" << counters_.runtime_failure_fail_sessions.load()
 
-                     << ",illegal_session=" << illegal_session_transitions_.load()
+                     << ",illegal_session=" << counters_.illegal_session_transitions.load()
 
-                     << ",illegal_run=" << illegal_run_transitions_.load()
+                     << ",illegal_run=" << counters_.illegal_run_transitions.load()
 
-                     << ",illegal_pipeline=" << illegal_pipeline_transitions_.load()
+                     << ",illegal_pipeline=" << counters_.illegal_pipeline_transitions.load()
 
-                     << ",v_pkt_deq=" << video_packet_dequeue_count_.load()
+                     << ",v_pkt_deq=" << counters_.video_packet_dequeue_count.load()
 
-                     << ",v_send_ok=" << video_send_packet_ok_.load()
+                     << ",v_send_ok=" << counters_.video_send_packet_ok.load()
 
-                     << ",v_send_ret=" << video_send_packet_last_ret_.load()
+                     << ",v_send_ret=" << counters_.video_send_packet_last_ret.load()
 
-                     << ",v_send_eagain=" << decode_video_send_eagain_.load()
+                     << ",v_send_eagain=" << counters_.decode_video_send_eagain.load()
 
-                     << ",a_send_eagain=" << decode_audio_send_eagain_.load()
+                     << ",a_send_eagain=" << counters_.decode_audio_send_eagain.load()
 
-                     << ",v_drain=" << video_decoder_drain_signals_.load()
+                     << ",v_drain=" << counters_.video_decoder_drain_signals.load()
 
-                     << ",a_drain=" << audio_decoder_drain_signals_.load() << ")"
+                     << ",a_drain=" << counters_.audio_decoder_drain_signals.load() << ")"
 
                      << " dec(sched v=" << scheduler_stats.video_decoded_frames
 
@@ -7589,7 +7524,7 @@ void PlayerCore::maybeLogDiagnostics(const char* source_tag) {
 
                      << ",wait=" << scheduler_stats.wait_events
 
-                     << ",cb=" << render_frames_.load() << ")"
+                     << ",cb=" << counters_.render_frames.load() << ")"
 
                      << " sched(bp_v=" << scheduler_stats.video_backpressure_events
 
@@ -7611,17 +7546,17 @@ void PlayerCore::maybeLogDiagnostics(const char* source_tag) {
 
                      << ",limit_r=" << scheduler_stats.render_restart_limit_hits << ")"
 
-                     << " video(path_native=" << video_native_output_frames_.load()
+                     << " video(path_native=" << counters_.video_native_output_frames.load()
 
-                     << ",copyback=" << video_copy_back_frames_.load()
+                     << ",copyback=" << counters_.video_copy_back_frames.load()
 
-                     << ",copyback_us=" << video_copy_back_time_us_total_.load()
+                     << ",copyback_us=" << counters_.video_copy_back_time_us_total.load()
 
-                     << ",swscale=" << video_swscale_frames_.load()
+                     << ",swscale=" << counters_.video_swscale_frames.load()
 
-                     << ",swscale_us=" << video_swscale_time_us_total_.load()
+                     << ",swscale_us=" << counters_.video_swscale_time_us_total.load()
 
-                     << ",filter_block=" << video_filter_blocked_native_frames_.load() << ")"
+                     << ",filter_block=" << counters_.video_filter_blocked_native_frames.load() << ")"
 
                      << " display(copy=" << renderer_diagnostics.display_copy_frames
 
@@ -7629,7 +7564,7 @@ void PlayerCore::maybeLogDiagnostics(const char* source_tag) {
 
                      << ",copy_bytes=" << renderer_diagnostics.display_copy_bytes << ")"
 
-                     << " audio(submit=" << audio_submitted_frames_.load()
+                     << " audio(submit=" << counters_.audio_submitted_frames.load()
 
                      << ",play_pts=" << (audio_player_ ? audio_player_->getPlaybackPts() : 0.0) << ")"
 
@@ -7685,15 +7620,15 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
                             << " accepted=" << acceptedTimelineSerial()
 
-                            << " decode_ok=" << decode_video_ok_.load()
+                            << " decode_ok=" << counters_.decode_video_ok.load()
 
-                            << " pkt_deq=" << video_packet_dequeue_count_.load()
+                            << " pkt_deq=" << counters_.video_packet_dequeue_count.load()
 
-                            << " send_ok=" << video_send_packet_ok_.load()
+                            << " send_ok=" << counters_.video_send_packet_ok.load()
 
-                            << " last_send_ret=" << video_send_packet_last_ret_.load()
+                            << " last_send_ret=" << counters_.video_send_packet_last_ret.load()
 
-                            << " send_eagain=" << decode_video_send_eagain_.load()
+                            << " send_eagain=" << counters_.decode_video_send_eagain.load()
 
                             << " draining=" << (video_decoder_draining_ ? "true" : "false"));
 
@@ -7719,7 +7654,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
             if (!isAcceptedTimelineSerial(frame_serial)) {
 
-                stale_video_frames_dropped_.fetch_add(1);
+                counters_.stale_video_frames_dropped.fetch_add(1);
 
                 maybeLogDiagnostics("vdec-stale-frame");
 
@@ -7769,7 +7704,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
             out.serial = frame_serial;
 
-            decode_video_ok_.fetch_add(1);
+            counters_.decode_video_ok.fetch_add(1);
 
             maybeLogDiagnostics(video_decoder_draining_ ? "vdec-drain" : "vdec-recv");
 
@@ -7804,11 +7739,11 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
         if (video_packet_queue_->pop(demux_packet, 20) && demux_packet.packet) {
 
-            video_packet_dequeue_count_.fetch_add(1);
+            counters_.video_packet_dequeue_count.fetch_add(1);
 
             if (!isAcceptedTimelineSerial(demux_packet.serial)) {
 
-                stale_video_packets_dropped_.fetch_add(1);
+                counters_.stale_video_packets_dropped.fetch_add(1);
 
                 maybeLogDiagnostics("vdec-stale-packet");
 
@@ -7817,8 +7752,8 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
             }
 
             if (platform::envFlagEnabled("MVP_FORCE_FAIL_SESSION_ON_VIDEO_DECODE") &&
-                runtime_failure_fail_sessions_.load() == 0 &&
-                video_send_packet_ok_.load() == 0) {
+                counters_.runtime_failure_fail_sessions.load() == 0 &&
+                counters_.video_send_packet_ok.load() == 0) {
 
                 LOG_WARNING("Forced FailSession injection at video decode boundary"
                             << " serial=" << demux_packet.serial
@@ -7854,7 +7789,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
             ret = avcodec_send_packet(video_codec_ctx_, demux_packet.packet.get());
 
-            video_send_packet_last_ret_.store(ret);
+            counters_.video_send_packet_last_ret.store(ret);
 
             expected = false;
 
@@ -7874,7 +7809,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
             if (ret == AVERROR(EAGAIN)) {
 
-                decode_video_send_eagain_.fetch_add(1);
+                counters_.decode_video_send_eagain.fetch_add(1);
 
                 continue;
 
@@ -7905,7 +7840,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
             video_decoder_packet_serial_ = demux_packet.serial;
 
-            video_send_packet_ok_.fetch_add(1);
+            counters_.video_send_packet_ok.fetch_add(1);
 
             continue;
 
@@ -7933,7 +7868,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
         if (ret == AVERROR(EAGAIN)) {
 
-            decode_video_send_eagain_.fetch_add(1);
+            counters_.decode_video_send_eagain.fetch_add(1);
 
             continue;
 
@@ -7961,7 +7896,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
         video_decoder_draining_ = true;
 
-        video_decoder_drain_signals_.fetch_add(1);
+        counters_.video_decoder_drain_signals.fetch_add(1);
 
     }
 
@@ -8010,7 +7945,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
             if (!isAcceptedTimelineSerial(frame_serial)) {
 
-                stale_audio_frames_dropped_.fetch_add(1);
+                counters_.stale_audio_frames_dropped.fetch_add(1);
 
                 maybeLogDiagnostics("adec-stale-frame");
 
@@ -8049,7 +7984,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
             if (!isAcceptedTimelineSerial(demux_packet.serial)) {
 
-                stale_audio_packets_dropped_.fetch_add(1);
+                counters_.stale_audio_packets_dropped.fetch_add(1);
 
                 maybeLogDiagnostics("adec-stale-packet");
 
@@ -8063,7 +7998,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
             if (ret == AVERROR(EAGAIN)) {
 
-                decode_audio_send_eagain_.fetch_add(1);
+                counters_.decode_audio_send_eagain.fetch_add(1);
 
                 continue;
 
@@ -8120,7 +8055,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
         if (ret == AVERROR(EAGAIN)) {
 
-            decode_audio_send_eagain_.fetch_add(1);
+            counters_.decode_audio_send_eagain.fetch_add(1);
 
             continue;
 
@@ -8149,7 +8084,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
         audio_decoder_draining_ = true;
 
-        audio_decoder_drain_signals_.fetch_add(1);
+        counters_.audio_decoder_drain_signals.fetch_add(1);
 
     }
 
@@ -8279,7 +8214,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
     if (out.valid) {
 
-        decode_audio_ok_.fetch_add(1);
+        counters_.decode_audio_ok.fetch_add(1);
 
         maybeLogDiagnostics(audio_decoder_draining_ ? "adec-drain" : "adec");
 
@@ -8309,7 +8244,7 @@ bool PlayerCore::renderFrame(VideoFrame&& frame) {
 
     if (!isAcceptedTimelineSerial(frame.serial)) {
 
-        stale_render_frames_dropped_.fetch_add(1);
+        counters_.stale_render_frames_dropped.fetch_add(1);
 
         maybeLogDiagnostics("render-stale");
 
@@ -8359,7 +8294,7 @@ bool PlayerCore::renderFrame(VideoFrame&& frame) {
 
     clock_.setVideoClock(frame.pts);
 
-    render_frames_.fetch_add(1);
+    counters_.render_frames.fetch_add(1);
 
     // When audio is not the master clock, drive position from video PTS.
 
