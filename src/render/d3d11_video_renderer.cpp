@@ -2380,7 +2380,7 @@ public:
     RendererDiagnostics getDiagnostics() const;
     void resetDiagnostics();
     bool supportsNativeFrameFormat(AVPixelFormat format) const;
-    void* nativeDeviceHandle() const;
+    NativeDeviceView nativeDeviceView() const;
 
 private:
     struct SubtitleBitmapCacheEntry {
@@ -5085,7 +5085,12 @@ void D3D11VideoRenderer::Impl::resetDiagnostics() {
     resetHdrDiagnosticsLocked();
 }
 bool D3D11VideoRenderer::Impl::supportsNativeFrameFormat(AVPixelFormat format) const { return format == AV_PIX_FMT_D3D11 && device3_ != nullptr && !native_direct_rendering_disabled_.load(); }
-void* D3D11VideoRenderer::Impl::nativeDeviceHandle() const { return device_.Get(); }
+NativeDeviceView D3D11VideoRenderer::Impl::nativeDeviceView() const {
+    if (!device_) {
+        return {};
+    }
+    return {NativeDeviceKind::D3D11, device_.Get()};
+}
 
 D3D11VideoRenderer::D3D11VideoRenderer() : impl_(std::make_unique<Impl>()) {}
 D3D11VideoRenderer::~D3D11VideoRenderer() = default;
@@ -5129,7 +5134,7 @@ void D3D11VideoRenderer::setHotkeyManager(const input::HotkeyManager& hotkey_man
 RendererDiagnostics D3D11VideoRenderer::getDiagnostics() const { return impl_->getDiagnostics(); }
 void D3D11VideoRenderer::resetDiagnostics() { impl_->resetDiagnostics(); }
 bool D3D11VideoRenderer::supportsNativeFrameFormat(AVPixelFormat format) const { return impl_->supportsNativeFrameFormat(format); }
-void* D3D11VideoRenderer::nativeDeviceHandle() const { return impl_->nativeDeviceHandle(); }
+NativeDeviceView D3D11VideoRenderer::nativeDeviceView() const { return impl_->nativeDeviceView(); }
 const char* D3D11VideoRenderer::rendererBackendName() const { return "D3D11"; }
 
 }  // namespace vp::render

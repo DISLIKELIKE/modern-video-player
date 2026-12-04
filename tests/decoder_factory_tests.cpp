@@ -1,4 +1,5 @@
 #include "decoder/decoder_factory.h"
+#include "platform/hw_device_factory.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -76,6 +77,23 @@ int main() {
         expect(codecsOf(DecoderBackend::VideoToolbox) == Codecs{"h264", "hevc", "vp9"}, "VideoToolbox 编码表");
         expect(codecsOf(DecoderBackend::Software) == Codecs{"h264", "hevc", "vp9", "av1", "aac", "mp3", "opus"}, "Software 编码表");
         expect(codecsOf(DecoderBackend::CUDA).empty(), "CUDA 编码表应为空");
+        ++cases;
+
+        {
+            vp::platform::HardwareDeviceCreateResult result{};
+            const vp::render::NativeDeviceView null_handle{vp::render::NativeDeviceKind::D3D11, nullptr};
+            const bool ok = vp::platform::HwDeviceFactory::createHardwareDeviceContext(
+                {DecoderBackend::D3D11VA, null_handle, nullptr}, &result);
+            expect(!ok && !result.device_context, "D3D11 视图句柄为空时应失败");
+            expect(result.detail == "native-device-kind-mismatch", "失败原因应为 native-device-kind-mismatch，实际=" + result.detail);
+
+            vp::platform::HardwareDeviceCreateResult unknown_result{};
+            int dummy = 0;
+            const vp::render::NativeDeviceView unknown_kind{static_cast<vp::render::NativeDeviceKind>(99), &dummy};
+            const bool unknown_ok = vp::platform::HwDeviceFactory::createHardwareDeviceContext(
+                {DecoderBackend::D3D11VA, unknown_kind, nullptr}, &unknown_result);
+            expect(!unknown_ok && unknown_result.detail == "native-device-kind-mismatch", "未知设备类型不得被当作 D3D11 使用");
+        }
         ++cases;
     } catch (const std::exception& ex) {
         std::cerr << "[解码器选择测试][失败] 已通过用例=" << cases << "；原因=" << ex.what() << std::endl;

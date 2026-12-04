@@ -5471,10 +5471,10 @@ bool PlayerCore::tryConfigureHardwareDecode(const AVCodec* codec,
 
     }
 
-    void* native_device_handle = nullptr;
-    if (backend == decoder::DecoderBackend::D3D11VA) {
+    render::NativeDeviceView native_device{};
+    if (backend == decoder::DecoderBackend::D3D11VA && video_renderer_) {
 
-        native_device_handle = video_renderer_ ? video_renderer_->nativeDeviceHandle() : nullptr;
+        native_device = video_renderer_->nativeDeviceView();
 
     }
 
@@ -5495,7 +5495,7 @@ bool PlayerCore::tryConfigureHardwareDecode(const AVCodec* codec,
 
     platform::HardwareDeviceCreateResult create_result{};
     const bool create_ok = platform::HwDeviceFactory::createHardwareDeviceContext(
-        {backend, native_device_handle, requested_device_name}, &create_result);
+        {backend, native_device, requested_device_name}, &create_result);
     if (!create_ok || !create_result.device_context) {
 
         LOG_WARNING("Failed to create "

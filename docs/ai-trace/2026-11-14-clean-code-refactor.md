@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T26 接入：nativeDeviceHandle 替换为 nativeDeviceView；HwDeviceFactory 按 kind 校验；登记 T28 设备丢失任务 | 用户确认设计 | 构建 0 警告；CTest 11/11；三渲染器设备共享新旧一致；回归一致；17 样本 PASS |
 | 2026-12-04 | T26 新增 include/render/native_device_view.h 声明与设备借用视图设计说明（未改调用点） | 按计划（交付后停止） | 头文件 /W4 /WX 独立编译通过；设计为文档审查 |
 | 2026-12-04 | T25 VideoPlayer 接入控制邮箱：submit* 异步接口、pumpEvents 线程执行、轮询回执；新增 CTest player_async_control | 用户审核通过接入方案 | 构建 0 警告；CTest 11/11；回归一致；17 样本 PASS |
 | 2026-12-04 | T25 修订：Close 在队列满时使用 1 个保留位；新增 2 个用例；提交 VideoPlayer 接入方案待审 | 用户确认 3 项 | 构建 0 警告；CTest 10/10；邮箱测试重复 50 次通过 |
@@ -848,6 +849,34 @@
 - 加密处理：头文件经 `tmp/t26/native_device_view.h.txt`（无 BOM、LF，与 `include/render/` 一致）Move-Item 落位，文件头非 `%TSD-Header-###%`。
 - 待确认项：① 是否按上述设计接入（删除 `nativeDeviceHandle()`、改 `HardwareDeviceCreateRequest` 字段）；② 头文件留在 `render/` 还是移到 `platform/`；③ 设备丢失处理是否另立任务。
 - 结论：设计交付；接入待用户确认。
+
+### T26 接入实施（2026-12-04）
+
+- 用户确认：① 按设计接入；② 头文件留在 `render/`；③ 设备丢失处理另立任务（见下方“新增任务 T28”）；④ 网络恢复后推送。
+- 修改：
+  1. `include/render/video_renderer.h`：包含 `render/native_device_view.h`；`virtual void* nativeDeviceHandle() const` 替换为 `virtual NativeDeviceView nativeDeviceView() const { return {}; }`。
+  2. `include/render/d3d11_video_renderer.h`、`src/render/d3d11_video_renderer.cpp`：`device_` 非空时返回 `{D3D11, device_.Get()}`，否则 `{}`。
+  3. `include/render/opengl_video_renderer.h`、`src/render/opengl_video_renderer.cpp`：Windows 下 `native_d3d_device_` 非空时返回 `{D3D11, native_d3d_device_.Get()}`，否则（含非 Windows）`{}`。
+  4. `include/platform/hw_device_factory.h`：`HardwareDeviceCreateRequest::native_device_handle` 替换为 `render::NativeDeviceView native_device{}`。
+  5. `src/platform/hw_device_factory.cpp`：D3D11VA 且 `kind != None` 时，`kind != D3D11` 或句柄为空 → 返回 false，detail=`native-device-kind-mismatch`（平台无关，先于 `#if _WIN32`）；`kind == D3D11` → 原共享设备路径；`kind == None` → 原自建路径，D3D11VA 时 detail 改为 `ffmpeg-managed-device;no-renderer-device`，其余后端不变。`probeRuntimeAvailability` 传 `{}`。
+  6. `src/core/player_core.cpp` `tryConfigureHardwareDecode()`：D3D11VA 且有渲染器时取 `nativeDeviceView()` 传入请求；失败分支沿用原 Warning（含 detail）并回退软解。
+  7. `tests/decoder_factory_tests.cpp`：新增用例——D3D11 视图句柄为空、未知 `kind` 两种情况均返回 false 且 detail=`native-device-kind-mismatch`（不需要真实设备）。
+- 删除的旧逻辑：`nativeDeviceHandle()`（接口与两处实现）及 `native_device_handle` 字段；不保留兼容。`git grep` 确认 `src/include/tests` 无残留。`docs/modern-video-player-analysis/render/*.md` 与旧计划文档中仍有旧名，属历史分析文档，本次不改。
+- 日志：沿用 `PlayerCore` 原有 “Failed to create ... device context, fallback to software decode: <detail>” Warning 与 “hardware device context prepared: mode=<detail>” Info；新增 detail 值使失败原因可检索。`git grep` 确认 `tools/`、`tests/`、`src/diagnostics/` 不解析 `ffmpeg-managed-device` 字符串，detail 变化不影响检查脚本。
+- 边界：已覆盖——渲染器无设备（软件渲染器、OpenGL interop 未启用）、视图句柄为空、未知设备类型、非 D3D11VA 后端忽略视图。不适用——工业视觉图像/ROI/设备信号。未覆盖——设备丢失（T28）。
+- 加密处理：9 个文件经 `tmp/t26b/*.txt` 编辑，落位前校验 BOM 与原文件一致且无 CRLF，落位后文件头均非 `%TSD-Header-###%`。
+- 验证：
+  - Debug/Release 构建 0 警告 0 错误（`logs/t26b-build-*.txt`）；CTest 两配置 11/11（`core_decoder_order` 含新用例）。
+  - 新旧对照（`--performance-log-check juren-30s.mp4`，`MVP_RENDERER_BACKEND` 分别设置）：D3D11 新/旧均 `shared-renderer-device`；OpenGL 新/旧均 `shared-renderer-device`；SoftwareSDL 旧 `ffmpeg-managed-device`、新 `ffmpeg-managed-device;no-renderer-device`（仅 detail 文本差异，路径一致）；全部退出 0。
+  - 回归 `logs/after-T26b-Debug.txt`/`-Release.txt` 均 `SIGNATURE IDENTICAL`；17 样本退出 0，17/17 PASS；`--frame-step-check`、`--screenshot-check` PASS。
+- 架构审查四项更新：扩展局部性——通过（新增设备类型只需枚举、渲染器实现、factory 分支）；测试隔离——通过（kind 不匹配由单元测试覆盖，无需设备）；契约一致性——通过（两渲染器“无设备返回 `{}`”一致，三渲染器新旧对照一致）；故障定位——通过（detail 进入现有日志）。
+- 结论：通过。
+
+### 新增任务 T28：渲染/硬解共享设备丢失处理（仅登记，未实施）
+
+- 来源：T26 设计第 4 问，用户确认另立任务。
+- 现状证据：`src/` 中无 `DXGI_ERROR_DEVICE_REMOVED`/`DXGI_ERROR_DEVICE_RESET`/`GetDeviceRemovedReason` 处理；`display.cpp` 仅对 SDL 渲染器处理 `SDL_RENDER_DEVICE_RESET`。
+- 待定方向：D3D11 渲染器 `Present`/绘制返回设备移除时记录 `GetDeviceRemovedReason`，经现有 fail-session 路径让 PlayerCore 同时重建渲染器与解码器；OpenGL interop 设备同理。需先确定复现手段（如 `dxcap -forcetdr` 或驱动重置）后再提交方案审核。
 
 ## 解密与提交记录（2026-12-02）
 

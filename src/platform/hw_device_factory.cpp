@@ -126,8 +126,16 @@ bool HwDeviceFactory::createHardwareDeviceContext(const HardwareDeviceCreateRequ
         return false;
     }
 
+    const render::NativeDeviceView& native = request.native_device;
+    if (request.backend == decoder::DecoderBackend::D3D11VA && native.kind != render::NativeDeviceKind::None) {
+        if (native.kind != render::NativeDeviceKind::D3D11 || !native.handle) {
+            out_result->detail = "native-device-kind-mismatch";
+            return false;
+        }
+    }
+
 #if defined(_WIN32)
-    if (request.backend == decoder::DecoderBackend::D3D11VA && request.native_device_handle) {
+    if (request.backend == decoder::DecoderBackend::D3D11VA && native.kind == render::NativeDeviceKind::D3D11) {
         AVBufferRef* device_ref = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
         if (!device_ref) {
             out_result->detail = "av_hwdevice_ctx_alloc-failed";
@@ -142,7 +150,7 @@ bool HwDeviceFactory::createHardwareDeviceContext(const HardwareDeviceCreateRequ
             return false;
         }
 
-        auto* d3d11_device = static_cast<ID3D11Device*>(request.native_device_handle);
+        auto* d3d11_device = static_cast<ID3D11Device*>(native.handle);
         d3d11_device->AddRef();
         d3d11_ctx->device = d3d11_device;
 
@@ -172,7 +180,9 @@ bool HwDeviceFactory::createHardwareDeviceContext(const HardwareDeviceCreateRequ
     }
 
     out_result->device_context = device_ref;
-    out_result->detail = "ffmpeg-managed-device";
+    out_result->detail = request.backend == decoder::DecoderBackend::D3D11VA
+                             ? "ffmpeg-managed-device;no-renderer-device"
+                             : "ffmpeg-managed-device";
     return true;
 }
 
@@ -189,7 +199,7 @@ bool HwDeviceFactory::probeRuntimeAvailability(decoder::DecoderBackend backend, 
     }
 
     HardwareDeviceCreateResult result{};
-    const bool create_ok = createHardwareDeviceContext({backend, nullptr, nullptr}, &result);
+    const bool create_ok = createHardwareDeviceContext({backend, {}, nullptr}, &result);
     if (create_ok && result.device_context) {
         av_buffer_unref(&result.device_context);
         if (detail) {

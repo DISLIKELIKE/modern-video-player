@@ -133,7 +133,7 @@ public:
     RendererDiagnostics getDiagnostics() const override;
     void resetDiagnostics() override;
     bool supportsNativeFrameFormat(AVPixelFormat format) const override;
-    void* nativeDeviceHandle() const override;
+    NativeDeviceView nativeDeviceView() const override;
     const char* rendererBackendName() const override;
 
 private:

@@ -3294,7 +3294,7 @@ public:
     void resetDiagnostics();
     bool supportsNativeFrameFormat(AVPixelFormat format) const;
     bool supportsDirectFrameFormat(AVPixelFormat format) const;
-    void* nativeDeviceHandle() const;
+    NativeDeviceView nativeDeviceView() const;
 
 private:
     struct PendingVideoFrame {
@@ -7295,12 +7295,13 @@ bool OpenGLVideoRenderer::Impl::supportsDirectFrameFormat(AVPixelFormat format) 
            format == AV_PIX_FMT_P010LE || format == AV_PIX_FMT_P016LE;
 }
 
-void* OpenGLVideoRenderer::Impl::nativeDeviceHandle() const {
+NativeDeviceView OpenGLVideoRenderer::Impl::nativeDeviceView() const {
 #if defined(_WIN32)
-    return native_d3d_device_.Get();
-#else
-    return nullptr;
+    if (native_d3d_device_) {
+        return {NativeDeviceKind::D3D11, native_d3d_device_.Get()};
+    }
 #endif
+    return {};
 }
 
 #if defined(_WIN32)
@@ -7710,7 +7711,7 @@ RendererDiagnostics OpenGLVideoRenderer::getDiagnostics() const { return impl_->
 void OpenGLVideoRenderer::resetDiagnostics() { impl_->resetDiagnostics(); }
 bool OpenGLVideoRenderer::supportsNativeFrameFormat(AVPixelFormat format) const { return impl_->supportsNativeFrameFormat(format); }
 bool OpenGLVideoRenderer::supportsDirectFrameFormat(AVPixelFormat format) const { return impl_->supportsDirectFrameFormat(format); }
-void* OpenGLVideoRenderer::nativeDeviceHandle() const { return impl_->nativeDeviceHandle(); }
+NativeDeviceView OpenGLVideoRenderer::nativeDeviceView() const { return impl_->nativeDeviceView(); }
 const char* OpenGLVideoRenderer::rendererBackendName() const { return "OpenGL"; }
 
 }  // namespace vp::render

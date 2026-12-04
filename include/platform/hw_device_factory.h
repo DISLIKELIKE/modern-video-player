@@ -9,12 +9,13 @@ extern "C" {
 }
 
 #include "decoder/decoder_capability.h"
+#include "render/native_device_view.h"
 
 namespace vp::platform {
 
 struct HardwareDeviceCreateRequest {
     decoder::DecoderBackend backend{decoder::DecoderBackend::Software};
-    void* native_device_handle{nullptr};
+    render::NativeDeviceView native_device{};
     const char* device_name{nullptr};
 };
 

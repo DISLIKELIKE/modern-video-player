@@ -5,6 +5,7 @@
 #include <string>
 
 #include "core/frame.h"
+#include "render/native_device_view.h"
 
 namespace vp::render {
 
@@ -110,8 +111,8 @@ public:
         return false;
     }
 
-    virtual void* nativeDeviceHandle() const {
-        return nullptr;
+    virtual NativeDeviceView nativeDeviceView() const {
+        return {};
     }
 
     virtual RendererDiagnostics getDiagnostics() const {
