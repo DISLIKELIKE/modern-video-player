@@ -168,10 +168,10 @@ RendererDiagnostics SdlVideoRenderer::getDiagnostics() const {
 
     const Display::FrameCopyStats stats = display_->getFrameCopyStats();
     RendererDiagnostics diagnostics;
-    diagnostics.display_copy_frames = stats.frames;
-    diagnostics.display_copy_bytes = stats.bytes;
-    diagnostics.display_copy_time_us_total = stats.time_us_total;
-    diagnostics.display_copy_time_us_max = stats.time_us_max;
+    diagnostics.display_copy.frames = stats.frames;
+    diagnostics.display_copy.bytes = stats.bytes;
+    diagnostics.display_copy.time_us_total = stats.time_us_total;
+    diagnostics.display_copy.time_us_max = stats.time_us_max;
     return diagnostics;
 }
 

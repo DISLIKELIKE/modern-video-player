@@ -5053,27 +5053,27 @@ void D3D11VideoRenderer::Impl::setHotkeyManager(const input::HotkeyManager& hotk
 RendererDiagnostics D3D11VideoRenderer::Impl::getDiagnostics() const {
     std::lock_guard<std::mutex> render_lock(render_mutex_);
     RendererDiagnostics diagnostics;
-    diagnostics.d3d11_hdr_present_requested = hdr_present_requested_;
-    diagnostics.d3d11_hdr_present_active = hdr_present_active_;
-    diagnostics.d3d11_hdr_content_detected = hdr_content_detected_;
-    diagnostics.d3d11_hdr_present_mode = d3d11HdrPresentModeName(hdr_present_mode_);
-    diagnostics.d3d11_hdr_present_decision = hdr_present_decision_;
-    diagnostics.d3d11_hdr_swapchain_format = dxgiFormatName(current_swapchain_format_);
-    diagnostics.d3d11_hdr_output_color_space = dxgiColorSpaceName(current_output_color_space_);
-    diagnostics.d3d11_hdr_output_display_index = output_binding_.sdl_display_index;
-    diagnostics.d3d11_hdr_output_display_name = output_binding_.sdl_display_name;
-    diagnostics.d3d11_hdr_output_device_name = output_binding_.output_device_name;
-    diagnostics.d3d11_hdr_output_advanced_color_active = hdr_output_advanced_color_active_;
-    diagnostics.d3d11_hdr_output_hdr_active = hdr_output_hdr_active_;
-    diagnostics.d3d11_hdr_metadata_available = hdr_metadata_available_;
-    diagnostics.d3d11_hdr_metadata_applied = hdr_metadata_applied_;
-    diagnostics.d3d11_hdr_metadata_source = hdr_metadata_source_;
-    diagnostics.d3d11_hdr_state_reload_count = hdr_state_reload_count_.load();
-    diagnostics.d3d11_present_count = present_count_.load();
-    diagnostics.d3d11_present_failures = present_failures_.load();
-    diagnostics.d3d11_present_time_us_total = present_time_us_total_.load();
-    diagnostics.d3d11_present_time_us_max = present_time_us_max_.load();
-    diagnostics.d3d11_hdr_error = hdr_error_.empty() ? output_binding_.binding_error : hdr_error_;
+    diagnostics.d3d11.hdr_present_requested = hdr_present_requested_;
+    diagnostics.d3d11.hdr_present_active = hdr_present_active_;
+    diagnostics.d3d11.hdr_content_detected = hdr_content_detected_;
+    diagnostics.d3d11.hdr_present_mode = d3d11HdrPresentModeName(hdr_present_mode_);
+    diagnostics.d3d11.hdr_present_decision = hdr_present_decision_;
+    diagnostics.d3d11.hdr_swapchain_format = dxgiFormatName(current_swapchain_format_);
+    diagnostics.d3d11.hdr_output_color_space = dxgiColorSpaceName(current_output_color_space_);
+    diagnostics.d3d11.hdr_output_display_index = output_binding_.sdl_display_index;
+    diagnostics.d3d11.hdr_output_display_name = output_binding_.sdl_display_name;
+    diagnostics.d3d11.hdr_output_device_name = output_binding_.output_device_name;
+    diagnostics.d3d11.hdr_output_advanced_color_active = hdr_output_advanced_color_active_;
+    diagnostics.d3d11.hdr_output_hdr_active = hdr_output_hdr_active_;
+    diagnostics.d3d11.hdr_metadata_available = hdr_metadata_available_;
+    diagnostics.d3d11.hdr_metadata_applied = hdr_metadata_applied_;
+    diagnostics.d3d11.hdr_metadata_source = hdr_metadata_source_;
+    diagnostics.d3d11.hdr_state_reload_count = hdr_state_reload_count_.load();
+    diagnostics.d3d11.present_count = present_count_.load();
+    diagnostics.d3d11.present_failures = present_failures_.load();
+    diagnostics.d3d11.present_time_us_total = present_time_us_total_.load();
+    diagnostics.d3d11.present_time_us_max = present_time_us_max_.load();
+    diagnostics.d3d11.hdr_error = hdr_error_.empty() ? output_binding_.binding_error : hdr_error_;
     return diagnostics;
 }
 void D3D11VideoRenderer::Impl::resetDiagnostics() {

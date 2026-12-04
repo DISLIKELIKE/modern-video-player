@@ -7241,42 +7241,42 @@ void OpenGLVideoRenderer::Impl::setHotkeyManager(const input::HotkeyManager& hot
 
 RendererDiagnostics OpenGLVideoRenderer::Impl::getDiagnostics() const {
     RendererDiagnostics diagnostics;
-    diagnostics.display_copy_frames = frame_copy_frames_.load();
-    diagnostics.display_copy_bytes = frame_copy_bytes_.load();
-    diagnostics.display_copy_time_us_total = frame_copy_time_us_total_.load();
-    diagnostics.display_copy_time_us_max = frame_copy_time_us_max_.load();
+    diagnostics.display_copy.frames = frame_copy_frames_.load();
+    diagnostics.display_copy.bytes = frame_copy_bytes_.load();
+    diagnostics.display_copy.time_us_total = frame_copy_time_us_total_.load();
+    diagnostics.display_copy.time_us_max = frame_copy_time_us_max_.load();
 #if defined(_WIN32)
-    diagnostics.opengl_native_interop_active = native_startup_allowed_.load() && !native_session_disabled_.load();
-    diagnostics.opengl_native_interop_startup_disabled = native_diagnostics_.native_direct_startup_disabled;
-    diagnostics.opengl_native_interop_disable_rule = native_diagnostics_.native_direct_disable_rule;
+    diagnostics.opengl.native_interop_active = native_startup_allowed_.load() && !native_session_disabled_.load();
+    diagnostics.opengl.native_interop_startup_disabled = native_diagnostics_.native_direct_startup_disabled;
+    diagnostics.opengl.native_interop_disable_rule = native_diagnostics_.native_direct_disable_rule;
 #endif
-    diagnostics.opengl_native_interop_frames = native_interop_frames_.load();
-    diagnostics.opengl_native_interop_disable_events = native_interop_disable_events_.load();
-    diagnostics.opengl_present_wait_timeouts = present_wait_timeouts_.load();
-    diagnostics.opengl_present_mode_requested = openGLPresentModeName(present_mode_requested_);
-    diagnostics.opengl_present_mode_active = present_mode_active_;
-    diagnostics.opengl_hdr_bridge_requested = hdr_bridge_requested_.load();
-    diagnostics.opengl_hdr_bridge_active = hdr_bridge_active_.load();
-    diagnostics.opengl_hdr_bridge_mode = openGLHdrBridgeModeName(hdr_bridge_mode_);
-    diagnostics.opengl_hdr_bridge_decision =
+    diagnostics.opengl.native_interop_frames = native_interop_frames_.load();
+    diagnostics.opengl.native_interop_disable_events = native_interop_disable_events_.load();
+    diagnostics.opengl.present_wait_timeouts = present_wait_timeouts_.load();
+    diagnostics.opengl.present_mode_requested = openGLPresentModeName(present_mode_requested_);
+    diagnostics.opengl.present_mode_active = present_mode_active_;
+    diagnostics.opengl.hdr_bridge_requested = hdr_bridge_requested_.load();
+    diagnostics.opengl.hdr_bridge_active = hdr_bridge_active_.load();
+    diagnostics.opengl.hdr_bridge_mode = openGLHdrBridgeModeName(hdr_bridge_mode_);
+    diagnostics.opengl.hdr_bridge_decision =
         openGLHdrBridgeDecisionName(static_cast<OpenGLHdrBridgeDecision>(hdr_bridge_decision_.load()));
-    diagnostics.opengl_output_lut_configured = output_lut_configured_.load();
-    diagnostics.opengl_output_lut_active = output_lut_active_.load();
-    diagnostics.opengl_output_lut_size = output_lut_size_.load();
-    diagnostics.opengl_output_lut_reload_count = output_lut_reload_count_.load();
-    diagnostics.opengl_output_display_index = output_display_index_.load();
-    diagnostics.opengl_output_icc_profile_available = output_icc_profile_available_.load();
+    diagnostics.opengl.output_lut_configured = output_lut_configured_.load();
+    diagnostics.opengl.output_lut_active = output_lut_active_.load();
+    diagnostics.opengl.output_lut_size = output_lut_size_.load();
+    diagnostics.opengl.output_lut_reload_count = output_lut_reload_count_.load();
+    diagnostics.opengl.output_display_index = output_display_index_.load();
+    diagnostics.opengl.output_icc_profile_available = output_icc_profile_available_.load();
     {
         std::lock_guard<std::mutex> lock(output_color_mutex_);
-        diagnostics.opengl_output_lut_path = output_lut_path_.empty() ? std::string("none") : output_lut_path_;
-        diagnostics.opengl_output_lut_error = output_lut_error_.empty() ? std::string("none") : output_lut_error_;
-        diagnostics.opengl_output_lut_source = output_lut_source_;
-        diagnostics.opengl_output_display_name = output_display_name_;
-        diagnostics.opengl_output_display_device_name = output_display_device_name_;
-        diagnostics.opengl_output_icc_profile_source = output_icc_profile_source_;
-        diagnostics.opengl_output_icc_profile_path = output_icc_profile_path_.empty() ? std::string("none") : output_icc_profile_path_;
-        diagnostics.opengl_output_icc_profile_description = output_icc_profile_description_;
-        diagnostics.opengl_output_binding_error = output_binding_error_.empty() ? std::string("none") : output_binding_error_;
+        diagnostics.opengl.output_lut_path = output_lut_path_.empty() ? std::string("none") : output_lut_path_;
+        diagnostics.opengl.output_lut_error = output_lut_error_.empty() ? std::string("none") : output_lut_error_;
+        diagnostics.opengl.output_lut_source = output_lut_source_;
+        diagnostics.opengl.output_display_name = output_display_name_;
+        diagnostics.opengl.output_display_device_name = output_display_device_name_;
+        diagnostics.opengl.output_icc_profile_source = output_icc_profile_source_;
+        diagnostics.opengl.output_icc_profile_path = output_icc_profile_path_.empty() ? std::string("none") : output_icc_profile_path_;
+        diagnostics.opengl.output_icc_profile_description = output_icc_profile_description_;
+        diagnostics.opengl.output_binding_error = output_binding_error_.empty() ? std::string("none") : output_binding_error_;
     }
     return diagnostics;
 }

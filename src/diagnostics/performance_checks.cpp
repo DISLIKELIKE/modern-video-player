@@ -166,11 +166,11 @@ bool runPerformanceLogCheck(const std::string& media_file, int sample_ms) {
         diag.video_copy_back_frames > 0 ? copy_back_time_ms / static_cast<double>(diag.video_copy_back_frames) : 0.0;
     const double swscale_avg_ms =
         diag.video_swscale_frames > 0 ? swscale_time_ms / static_cast<double>(diag.video_swscale_frames) : 0.0;
-    const double display_copy_time_ms = static_cast<double>(diag.display_copy_time_us_total) / 1000.0;
+    const double display_copy_time_ms = static_cast<double>(diag.renderer.display_copy.time_us_total) / 1000.0;
     const double display_copy_ratio_percent =
         sample_ms > 0 ? (display_copy_time_ms * 100.0 / static_cast<double>(sample_ms)) : 0.0;
     const double display_copy_avg_ms =
-        diag.display_copy_frames > 0 ? display_copy_time_ms / static_cast<double>(diag.display_copy_frames) : 0.0;
+        diag.renderer.display_copy.frames > 0 ? display_copy_time_ms / static_cast<double>(diag.renderer.display_copy.frames) : 0.0;
 
     std::cout << p << ".path=" << media_file << std::endl;
     std::cout << p << ".sample_ms=" << sample_ms << std::endl;
@@ -251,45 +251,45 @@ bool runPerformanceLogCheck(const std::string& media_file, int sample_ms) {
     std::cout << p << ".video_swscale_ratio_percent=" << swscale_ratio_percent << std::endl;
     std::cout << p << ".video_swscale_avg_ms=" << swscale_avg_ms << std::endl;
     std::cout << p << ".video_swscale_max_us=" << diag.video_swscale_time_us_max << std::endl;
-    std::cout << p << ".display_copy_frames=" << diag.display_copy_frames << std::endl;
-    std::cout << p << ".display_copy_bytes=" << diag.display_copy_bytes << std::endl;
+    std::cout << p << ".display_copy_frames=" << diag.renderer.display_copy.frames << std::endl;
+    std::cout << p << ".display_copy_bytes=" << diag.renderer.display_copy.bytes << std::endl;
     std::cout << p << ".display_copy_time_ms=" << display_copy_time_ms << std::endl;
     std::cout << p << ".display_copy_ratio_percent=" << display_copy_ratio_percent << std::endl;
     std::cout << p << ".display_copy_avg_ms=" << display_copy_avg_ms << std::endl;
-    std::cout << p << ".display_copy_max_us=" << diag.display_copy_time_us_max << std::endl;
+    std::cout << p << ".display_copy_max_us=" << diag.renderer.display_copy.time_us_max << std::endl;
 
     const std::string gl = p + ".renderer_opengl";
-    std::cout << gl << "_native_interop_active=" << boolText(diag.renderer_opengl_native_interop_active) << std::endl;
+    std::cout << gl << "_native_interop_active=" << boolText(diag.renderer.opengl.native_interop_active) << std::endl;
     std::cout << gl << "_native_interop_startup_disabled="
-              << boolText(diag.renderer_opengl_native_interop_startup_disabled) << std::endl;
-    std::cout << gl << "_native_interop_disable_rule=" << diag.renderer_opengl_native_interop_disable_rule << std::endl;
-    std::cout << gl << "_native_interop_frames=" << diag.renderer_opengl_native_interop_frames << std::endl;
-    std::cout << gl << "_native_interop_disable_events=" << diag.renderer_opengl_native_interop_disable_events
+              << boolText(diag.renderer.opengl.native_interop_startup_disabled) << std::endl;
+    std::cout << gl << "_native_interop_disable_rule=" << diag.renderer.opengl.native_interop_disable_rule << std::endl;
+    std::cout << gl << "_native_interop_frames=" << diag.renderer.opengl.native_interop_frames << std::endl;
+    std::cout << gl << "_native_interop_disable_events=" << diag.renderer.opengl.native_interop_disable_events
               << std::endl;
-    std::cout << gl << "_present_wait_timeouts=" << diag.renderer_opengl_present_wait_timeouts << std::endl;
-    std::cout << gl << "_present_mode_requested=" << diag.renderer_opengl_present_mode_requested << std::endl;
-    std::cout << gl << "_present_mode_active=" << diag.renderer_opengl_present_mode_active << std::endl;
-    std::cout << gl << "_hdr_bridge_requested=" << boolText(diag.renderer_opengl_hdr_bridge_requested) << std::endl;
-    std::cout << gl << "_hdr_bridge_active=" << boolText(diag.renderer_opengl_hdr_bridge_active) << std::endl;
-    std::cout << gl << "_hdr_bridge_mode=" << diag.renderer_opengl_hdr_bridge_mode << std::endl;
-    std::cout << gl << "_hdr_bridge_decision=" << diag.renderer_opengl_hdr_bridge_decision << std::endl;
-    std::cout << gl << "_output_lut_configured=" << boolText(diag.renderer_opengl_output_lut_configured) << std::endl;
-    std::cout << gl << "_output_lut_active=" << boolText(diag.renderer_opengl_output_lut_active) << std::endl;
-    std::cout << gl << "_output_lut_size=" << diag.renderer_opengl_output_lut_size << std::endl;
-    std::cout << gl << "_output_lut_path=" << diag.renderer_opengl_output_lut_path << std::endl;
-    std::cout << gl << "_output_lut_error=" << diag.renderer_opengl_output_lut_error << std::endl;
-    std::cout << gl << "_output_lut_source=" << diag.renderer_opengl_output_lut_source << std::endl;
-    std::cout << gl << "_output_lut_reload_count=" << diag.renderer_opengl_output_lut_reload_count << std::endl;
-    std::cout << gl << "_output_display_index=" << diag.renderer_opengl_output_display_index << std::endl;
-    std::cout << gl << "_output_display_name=" << diag.renderer_opengl_output_display_name << std::endl;
-    std::cout << gl << "_output_display_device_name=" << diag.renderer_opengl_output_display_device_name << std::endl;
+    std::cout << gl << "_present_wait_timeouts=" << diag.renderer.opengl.present_wait_timeouts << std::endl;
+    std::cout << gl << "_present_mode_requested=" << diag.renderer.opengl.present_mode_requested << std::endl;
+    std::cout << gl << "_present_mode_active=" << diag.renderer.opengl.present_mode_active << std::endl;
+    std::cout << gl << "_hdr_bridge_requested=" << boolText(diag.renderer.opengl.hdr_bridge_requested) << std::endl;
+    std::cout << gl << "_hdr_bridge_active=" << boolText(diag.renderer.opengl.hdr_bridge_active) << std::endl;
+    std::cout << gl << "_hdr_bridge_mode=" << diag.renderer.opengl.hdr_bridge_mode << std::endl;
+    std::cout << gl << "_hdr_bridge_decision=" << diag.renderer.opengl.hdr_bridge_decision << std::endl;
+    std::cout << gl << "_output_lut_configured=" << boolText(diag.renderer.opengl.output_lut_configured) << std::endl;
+    std::cout << gl << "_output_lut_active=" << boolText(diag.renderer.opengl.output_lut_active) << std::endl;
+    std::cout << gl << "_output_lut_size=" << diag.renderer.opengl.output_lut_size << std::endl;
+    std::cout << gl << "_output_lut_path=" << diag.renderer.opengl.output_lut_path << std::endl;
+    std::cout << gl << "_output_lut_error=" << diag.renderer.opengl.output_lut_error << std::endl;
+    std::cout << gl << "_output_lut_source=" << diag.renderer.opengl.output_lut_source << std::endl;
+    std::cout << gl << "_output_lut_reload_count=" << diag.renderer.opengl.output_lut_reload_count << std::endl;
+    std::cout << gl << "_output_display_index=" << diag.renderer.opengl.output_display_index << std::endl;
+    std::cout << gl << "_output_display_name=" << diag.renderer.opengl.output_display_name << std::endl;
+    std::cout << gl << "_output_display_device_name=" << diag.renderer.opengl.output_display_device_name << std::endl;
     std::cout << gl << "_output_icc_profile_available="
-              << boolText(diag.renderer_opengl_output_icc_profile_available) << std::endl;
-    std::cout << gl << "_output_icc_profile_source=" << diag.renderer_opengl_output_icc_profile_source << std::endl;
-    std::cout << gl << "_output_icc_profile_path=" << diag.renderer_opengl_output_icc_profile_path << std::endl;
-    std::cout << gl << "_output_icc_profile_description=" << diag.renderer_opengl_output_icc_profile_description
+              << boolText(diag.renderer.opengl.output_icc_profile_available) << std::endl;
+    std::cout << gl << "_output_icc_profile_source=" << diag.renderer.opengl.output_icc_profile_source << std::endl;
+    std::cout << gl << "_output_icc_profile_path=" << diag.renderer.opengl.output_icc_profile_path << std::endl;
+    std::cout << gl << "_output_icc_profile_description=" << diag.renderer.opengl.output_icc_profile_description
               << std::endl;
-    std::cout << gl << "_output_binding_error=" << diag.renderer_opengl_output_binding_error << std::endl;
+    std::cout << gl << "_output_binding_error=" << diag.renderer.opengl.output_binding_error << std::endl;
 
     std::cout << p << ".video_filter_blocked_native_frames=" << diag.video_filter_blocked_native_frames << std::endl;
     std::cout << p << ".audio_submitted_frames=" << diag.audio_submitted_frames << std::endl;

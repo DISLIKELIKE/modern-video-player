@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T19 RendererDiagnostics 分组为 display_copy/opengl/d3d11；DiagnosticsSnapshot 改为单个 renderer 成员 | 按计划 | 构建通过；CTest 8/8；回归一致；4 项检查键与稳定值与旧版一致；工具脚本引用键不受影响 |
 | 2026-12-04 | 倍速经 atempo 实际生效（音频变速、音频时钟按媒体速率推进） | 用户反馈倍速不生效，选择方案 A | 构建通过；CTest 8/8；回归一致；0.5/1.0/1.5/2.0 推进比与设定一致；听感待用户验证 |
 | 2026-12-04 | T18 PlayerCore 37 个诊断计数器收拢为 RuntimeCounters | 按计划 | Debug/Release 构建通过；CTest 8/8；回归一致；3 项检查报告键与 [diag:] 键序列与旧版一致 |
 | 2026-12-04 | 中文路径拖放/打开修复；单文件展开为同目录播放列表；首末项 PageUp/PageDown 停留 | 用户反馈（T17 人工验证时发现） | Debug/Release 构建通过；CTest 8/8；回归一致；端到端按键驱动通过 |
@@ -584,7 +585,31 @@
   - `--delay-adjust-check`、`--seek-burst-serial-check`、`--performance-log-check` 均 PASS/0。
 - 未覆盖 / 待用户验证（人工）：变速后的听感（音调保持、无爆音）；播放中按快捷键调倍速、暂停恢复、seek 后的连续性。
 - 已知限制：atempo 存在少量缓冲延迟，换算 pts 时未扣除，可能带来数十毫秒级的固定偏移（未测量，待验证）。
-- 结论：自动验证通过；听感待用户确认。
+- 结论：自动验证通过；用户 2026-12-04 人工确认听感与中文拖放正常。已提交并推送 `2affa6a`。
+
+## T19 渲染器诊断字段分组（2026-12-04）
+
+任务级别：标准任务（行为不变重构）。依据计划文档 T19 节；前置 T10、T18 已完成。
+
+- 修改前：`RendererDiagnostics` 为 52 个扁平字段（4 个 `display_copy_*`、27 个 `opengl_*`、21 个 `d3d11_*`）；
+  `DiagnosticsSnapshot` 有同样 52 个扁平副本（`display_copy_*` 同名，其余加 `renderer_` 前缀），
+  `PlayerCore::getDiagnosticsSnapshot` 逐字段复制 52 条。核对：两边一一对应，复制均为原样赋值，无换算。
+- 修改（脚本化机械替换，脚本 `tmp/t19/apply.ps1` 执行后删除；字段对应关系由头文件自动推导并断言数量为 52）：
+  1. `include/render/video_renderer.h`：新增 `DisplayCopyStats`、`OpenGLRendererDiagnostics`、`D3D11RendererDiagnostics`，字段去掉
+     `display_copy_`/`opengl_`/`d3d11_` 前缀，类型与默认值不变；`RendererDiagnostics` 只含 `display_copy`、`opengl`、`d3d11` 三个成员。
+  2. `include/core/player_core.h`：`DiagnosticsSnapshot` 删除 52 个扁平字段，原位置新增 `render::RendererDiagnostics renderer;`。
+  3. `src/core/player_core.cpp`：52 条逐字段复制改为 `snapshot.renderer = renderer_diagnostics;`；`[diag:` 日志中 3 处
+     `display_copy_*` 改为嵌套访问，输出文本不变。
+  4. 三个渲染器 `getDiagnostics()` 改写嵌套字段；`backend_checks`、`output_color_checks`、`performance_checks` 读取路径改为
+     `diag.renderer.<组>.<字段>`。三个诊断文件的全部字符串字面量（248/65/262 个）改前改后逐个相同，报告键文本未改。
+- 加密处理：9 个文件改前均为明文，在 `tmp/t19/*.txt` 改写、按原文件 BOM 与换行风格写回后 Move-Item 落位，文件头非 `%TSD-Header-###%`。
+- 验证：
+  - Debug/Release 构建退出码 0，无新增警告；CTest 两配置 8/8；回归 `logs/after-T19-Debug.txt`/`-Release.txt` 一致。
+  - 与 `tmp/pre-T10-release` 旧版对照：`--d3d11-hdr-output-check`（32 键）、`--opengl-output-color-check`（LUT，26 键）、
+    `--opengl-output-color-icc-check`（21 键）、`--performance-log-check`（169 键）退出码、报告键序列一致，模式/决策/LUT/ICC/后端/结果等稳定值一致。
+  - `tools/*.ps1` 引用的 83 个报告键：新版与旧版输出中缺失的集合完全相同（47 个，均为脚本自行汇总生成的
+    `windows-vulkan-check.*` 键或前缀匹配，如 `d3d11-diagnostics.hdr_output`），T19 未影响工具脚本依赖的键。
+- 结论：通过。
 
 ## 解密与提交记录（2026-12-02）
 

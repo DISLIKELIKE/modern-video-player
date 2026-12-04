@@ -90,35 +90,35 @@ void printD3D11HdrOutputSnapshot(const std::string& prefix, const render::D3D11H
 
 #if defined(_WIN32) && defined(MVP_HAVE_D3D11_RENDERER) && MVP_HAVE_D3D11_RENDERER
 void printD3D11RuntimeHdrState(const std::string& prefix, const core::DiagnosticsSnapshot& diag) {
-    const double present_time_ms = static_cast<double>(diag.renderer_d3d11_present_time_us_total) / 1000.0;
+    const double present_time_ms = static_cast<double>(diag.renderer.d3d11.present_time_us_total) / 1000.0;
     const double present_avg_ms =
-        diag.renderer_d3d11_present_count > 0
-            ? present_time_ms / static_cast<double>(diag.renderer_d3d11_present_count)
+        diag.renderer.d3d11.present_count > 0
+            ? present_time_ms / static_cast<double>(diag.renderer.d3d11.present_count)
             : 0.0;
 
-    std::cout << prefix << ".hdr_present_requested=" << boolText(diag.renderer_d3d11_hdr_present_requested) << std::endl;
-    std::cout << prefix << ".hdr_present_active=" << boolText(diag.renderer_d3d11_hdr_present_active) << std::endl;
-    std::cout << prefix << ".hdr_content_detected=" << boolText(diag.renderer_d3d11_hdr_content_detected) << std::endl;
-    std::cout << prefix << ".hdr_present_mode=" << diag.renderer_d3d11_hdr_present_mode << std::endl;
-    std::cout << prefix << ".hdr_present_decision=" << diag.renderer_d3d11_hdr_present_decision << std::endl;
-    std::cout << prefix << ".hdr_swapchain_format=" << diag.renderer_d3d11_hdr_swapchain_format << std::endl;
-    std::cout << prefix << ".hdr_output_color_space=" << diag.renderer_d3d11_hdr_output_color_space << std::endl;
-    std::cout << prefix << ".hdr_output_display_index=" << diag.renderer_d3d11_hdr_output_display_index << std::endl;
-    std::cout << prefix << ".hdr_output_display_name=" << diag.renderer_d3d11_hdr_output_display_name << std::endl;
-    std::cout << prefix << ".hdr_output_device_name=" << diag.renderer_d3d11_hdr_output_device_name << std::endl;
+    std::cout << prefix << ".hdr_present_requested=" << boolText(diag.renderer.d3d11.hdr_present_requested) << std::endl;
+    std::cout << prefix << ".hdr_present_active=" << boolText(diag.renderer.d3d11.hdr_present_active) << std::endl;
+    std::cout << prefix << ".hdr_content_detected=" << boolText(diag.renderer.d3d11.hdr_content_detected) << std::endl;
+    std::cout << prefix << ".hdr_present_mode=" << diag.renderer.d3d11.hdr_present_mode << std::endl;
+    std::cout << prefix << ".hdr_present_decision=" << diag.renderer.d3d11.hdr_present_decision << std::endl;
+    std::cout << prefix << ".hdr_swapchain_format=" << diag.renderer.d3d11.hdr_swapchain_format << std::endl;
+    std::cout << prefix << ".hdr_output_color_space=" << diag.renderer.d3d11.hdr_output_color_space << std::endl;
+    std::cout << prefix << ".hdr_output_display_index=" << diag.renderer.d3d11.hdr_output_display_index << std::endl;
+    std::cout << prefix << ".hdr_output_display_name=" << diag.renderer.d3d11.hdr_output_display_name << std::endl;
+    std::cout << prefix << ".hdr_output_device_name=" << diag.renderer.d3d11.hdr_output_device_name << std::endl;
     std::cout << prefix << ".hdr_output_advanced_color_active="
-              << boolText(diag.renderer_d3d11_hdr_output_advanced_color_active) << std::endl;
-    std::cout << prefix << ".hdr_output_hdr_active=" << boolText(diag.renderer_d3d11_hdr_output_hdr_active) << std::endl;
-    std::cout << prefix << ".hdr_metadata_available=" << boolText(diag.renderer_d3d11_hdr_metadata_available) << std::endl;
-    std::cout << prefix << ".hdr_metadata_applied=" << boolText(diag.renderer_d3d11_hdr_metadata_applied) << std::endl;
-    std::cout << prefix << ".hdr_metadata_source=" << diag.renderer_d3d11_hdr_metadata_source << std::endl;
-    std::cout << prefix << ".hdr_state_reload_count=" << diag.renderer_d3d11_hdr_state_reload_count << std::endl;
-    std::cout << prefix << ".present_count=" << diag.renderer_d3d11_present_count << std::endl;
-    std::cout << prefix << ".present_failures=" << diag.renderer_d3d11_present_failures << std::endl;
+              << boolText(diag.renderer.d3d11.hdr_output_advanced_color_active) << std::endl;
+    std::cout << prefix << ".hdr_output_hdr_active=" << boolText(diag.renderer.d3d11.hdr_output_hdr_active) << std::endl;
+    std::cout << prefix << ".hdr_metadata_available=" << boolText(diag.renderer.d3d11.hdr_metadata_available) << std::endl;
+    std::cout << prefix << ".hdr_metadata_applied=" << boolText(diag.renderer.d3d11.hdr_metadata_applied) << std::endl;
+    std::cout << prefix << ".hdr_metadata_source=" << diag.renderer.d3d11.hdr_metadata_source << std::endl;
+    std::cout << prefix << ".hdr_state_reload_count=" << diag.renderer.d3d11.hdr_state_reload_count << std::endl;
+    std::cout << prefix << ".present_count=" << diag.renderer.d3d11.present_count << std::endl;
+    std::cout << prefix << ".present_failures=" << diag.renderer.d3d11.present_failures << std::endl;
     std::cout << prefix << ".present_time_ms=" << present_time_ms << std::endl;
     std::cout << prefix << ".present_avg_ms=" << present_avg_ms << std::endl;
-    std::cout << prefix << ".present_time_us_max=" << diag.renderer_d3d11_present_time_us_max << std::endl;
-    std::cout << prefix << ".hdr_error=" << diag.renderer_d3d11_hdr_error << std::endl;
+    std::cout << prefix << ".present_time_us_max=" << diag.renderer.d3d11.present_time_us_max << std::endl;
+    std::cout << prefix << ".hdr_error=" << diag.renderer.d3d11.hdr_error << std::endl;
 }
 #else
 void printD3D11RuntimeHdrState(const std::string&, const core::DiagnosticsSnapshot&) {}
@@ -225,12 +225,12 @@ bool runD3D11HdrOutputCheck(const std::string& media_file, int sample_ms) {
     }
 
     const bool backend_ok = renderer_backend == "D3D11";
-    const bool decision_evaluated = diag.renderer_d3d11_hdr_present_decision != "not-evaluated";
+    const bool decision_evaluated = diag.renderer.d3d11.hdr_present_decision != "not-evaluated";
     const bool output_hdr_ready =
-        diag.renderer_d3d11_hdr_output_advanced_color_active || diag.renderer_d3d11_hdr_output_hdr_active;
-    const bool hdr_runtime_ok = (output_hdr_ready && diag.renderer_d3d11_hdr_content_detected)
-        ? diag.renderer_d3d11_hdr_present_active
-        : (!diag.renderer_d3d11_hdr_present_active && decision_evaluated);
+        diag.renderer.d3d11.hdr_output_advanced_color_active || diag.renderer.d3d11.hdr_output_hdr_active;
+    const bool hdr_runtime_ok = (output_hdr_ready && diag.renderer.d3d11.hdr_content_detected)
+        ? diag.renderer.d3d11.hdr_present_active
+        : (!diag.renderer.d3d11.hdr_present_active && decision_evaluated);
     const bool result = open_ok &&
                         entered_playback_loop &&
                         backend_ok &&

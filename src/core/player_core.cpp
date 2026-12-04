@@ -4084,111 +4084,7 @@ DiagnosticsSnapshot PlayerCore::getDiagnosticsSnapshot() const {
 
         video_renderer_ ? video_renderer_->getDiagnostics() : render::RendererDiagnostics{};
 
-    snapshot.display_copy_frames = renderer_diagnostics.display_copy_frames;
-
-    snapshot.display_copy_bytes = renderer_diagnostics.display_copy_bytes;
-
-    snapshot.display_copy_time_us_total = renderer_diagnostics.display_copy_time_us_total;
-
-    snapshot.display_copy_time_us_max = renderer_diagnostics.display_copy_time_us_max;
-
-    snapshot.renderer_opengl_native_interop_active = renderer_diagnostics.opengl_native_interop_active;
-
-    snapshot.renderer_opengl_native_interop_startup_disabled = renderer_diagnostics.opengl_native_interop_startup_disabled;
-
-    snapshot.renderer_opengl_native_interop_disable_rule = renderer_diagnostics.opengl_native_interop_disable_rule;
-
-    snapshot.renderer_opengl_native_interop_frames = renderer_diagnostics.opengl_native_interop_frames;
-
-    snapshot.renderer_opengl_native_interop_disable_events = renderer_diagnostics.opengl_native_interop_disable_events;
-
-    snapshot.renderer_opengl_present_wait_timeouts = renderer_diagnostics.opengl_present_wait_timeouts;
-
-    snapshot.renderer_opengl_present_mode_requested = renderer_diagnostics.opengl_present_mode_requested;
-
-    snapshot.renderer_opengl_present_mode_active = renderer_diagnostics.opengl_present_mode_active;
-
-    snapshot.renderer_opengl_hdr_bridge_requested = renderer_diagnostics.opengl_hdr_bridge_requested;
-
-    snapshot.renderer_opengl_hdr_bridge_active = renderer_diagnostics.opengl_hdr_bridge_active;
-
-    snapshot.renderer_opengl_hdr_bridge_mode = renderer_diagnostics.opengl_hdr_bridge_mode;
-
-    snapshot.renderer_opengl_hdr_bridge_decision = renderer_diagnostics.opengl_hdr_bridge_decision;
-
-    snapshot.renderer_opengl_output_lut_configured = renderer_diagnostics.opengl_output_lut_configured;
-
-    snapshot.renderer_opengl_output_lut_active = renderer_diagnostics.opengl_output_lut_active;
-
-    snapshot.renderer_opengl_output_lut_size = renderer_diagnostics.opengl_output_lut_size;
-
-    snapshot.renderer_opengl_output_lut_path = renderer_diagnostics.opengl_output_lut_path;
-
-    snapshot.renderer_opengl_output_lut_error = renderer_diagnostics.opengl_output_lut_error;
-
-    snapshot.renderer_opengl_output_lut_source = renderer_diagnostics.opengl_output_lut_source;
-
-    snapshot.renderer_opengl_output_lut_reload_count = renderer_diagnostics.opengl_output_lut_reload_count;
-
-    snapshot.renderer_opengl_output_display_index = renderer_diagnostics.opengl_output_display_index;
-
-    snapshot.renderer_opengl_output_display_name = renderer_diagnostics.opengl_output_display_name;
-
-    snapshot.renderer_opengl_output_display_device_name = renderer_diagnostics.opengl_output_display_device_name;
-
-    snapshot.renderer_opengl_output_icc_profile_available = renderer_diagnostics.opengl_output_icc_profile_available;
-
-    snapshot.renderer_opengl_output_icc_profile_source = renderer_diagnostics.opengl_output_icc_profile_source;
-
-    snapshot.renderer_opengl_output_icc_profile_path = renderer_diagnostics.opengl_output_icc_profile_path;
-
-    snapshot.renderer_opengl_output_icc_profile_description = renderer_diagnostics.opengl_output_icc_profile_description;
-
-    snapshot.renderer_opengl_output_binding_error = renderer_diagnostics.opengl_output_binding_error;
-
-    snapshot.renderer_d3d11_hdr_present_requested = renderer_diagnostics.d3d11_hdr_present_requested;
-
-    snapshot.renderer_d3d11_hdr_present_active = renderer_diagnostics.d3d11_hdr_present_active;
-
-    snapshot.renderer_d3d11_hdr_content_detected = renderer_diagnostics.d3d11_hdr_content_detected;
-
-    snapshot.renderer_d3d11_hdr_present_mode = renderer_diagnostics.d3d11_hdr_present_mode;
-
-    snapshot.renderer_d3d11_hdr_present_decision = renderer_diagnostics.d3d11_hdr_present_decision;
-
-    snapshot.renderer_d3d11_hdr_swapchain_format = renderer_diagnostics.d3d11_hdr_swapchain_format;
-
-    snapshot.renderer_d3d11_hdr_output_color_space = renderer_diagnostics.d3d11_hdr_output_color_space;
-
-    snapshot.renderer_d3d11_hdr_output_display_index = renderer_diagnostics.d3d11_hdr_output_display_index;
-
-    snapshot.renderer_d3d11_hdr_output_display_name = renderer_diagnostics.d3d11_hdr_output_display_name;
-
-    snapshot.renderer_d3d11_hdr_output_device_name = renderer_diagnostics.d3d11_hdr_output_device_name;
-
-    snapshot.renderer_d3d11_hdr_output_advanced_color_active =
-        renderer_diagnostics.d3d11_hdr_output_advanced_color_active;
-
-    snapshot.renderer_d3d11_hdr_output_hdr_active =
-        renderer_diagnostics.d3d11_hdr_output_hdr_active;
-
-    snapshot.renderer_d3d11_hdr_metadata_available = renderer_diagnostics.d3d11_hdr_metadata_available;
-
-    snapshot.renderer_d3d11_hdr_metadata_applied = renderer_diagnostics.d3d11_hdr_metadata_applied;
-
-    snapshot.renderer_d3d11_hdr_metadata_source = renderer_diagnostics.d3d11_hdr_metadata_source;
-
-    snapshot.renderer_d3d11_hdr_state_reload_count = renderer_diagnostics.d3d11_hdr_state_reload_count;
-
-    snapshot.renderer_d3d11_present_count = renderer_diagnostics.d3d11_present_count;
-
-    snapshot.renderer_d3d11_present_failures = renderer_diagnostics.d3d11_present_failures;
-
-    snapshot.renderer_d3d11_present_time_us_total = renderer_diagnostics.d3d11_present_time_us_total;
-
-    snapshot.renderer_d3d11_present_time_us_max = renderer_diagnostics.d3d11_present_time_us_max;
-
-    snapshot.renderer_d3d11_hdr_error = renderer_diagnostics.d3d11_hdr_error;
+    snapshot.renderer = renderer_diagnostics;
 
     snapshot.video_packet_queue_size = video_packet_queue_ ? video_packet_queue_->size() : 0;
 
@@ -7591,11 +7487,11 @@ void PlayerCore::maybeLogDiagnostics(const char* source_tag) {
 
                      << ",filter_block=" << counters_.video_filter_blocked_native_frames.load() << ")"
 
-                     << " display(copy=" << renderer_diagnostics.display_copy_frames
+                     << " display(copy=" << renderer_diagnostics.display_copy.frames
 
-                     << ",copy_us=" << renderer_diagnostics.display_copy_time_us_total
+                     << ",copy_us=" << renderer_diagnostics.display_copy.time_us_total
 
-                     << ",copy_bytes=" << renderer_diagnostics.display_copy_bytes << ")"
+                     << ",copy_bytes=" << renderer_diagnostics.display_copy.bytes << ")"
 
                      << " audio(submit=" << counters_.audio_submitted_frames.load()
 
