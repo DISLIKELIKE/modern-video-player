@@ -3346,11 +3346,10 @@ void PlayerCore::pumpEvents() {
 
 
 
+        // The playlist owner decides whether to switch (and stop); the last item keeps playing.
         if (playback_input_source_->consumeNextItemRequest()) {
 
             next_item_requested_.store(true);
-
-            stop();
 
         }
 
@@ -3359,8 +3358,6 @@ void PlayerCore::pumpEvents() {
         if (playback_input_source_->consumePreviousItemRequest()) {
 
             previous_item_requested_.store(true);
-
-            stop();
 
         }
 

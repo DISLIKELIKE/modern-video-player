@@ -261,8 +261,8 @@ bool VideoPlayer::loadExternalSubtitle(const std::string& subtitle_file) {
     }
 
     std::error_code ec;
-    std::filesystem::path path(subtitle_file);
-    std::string extension = path.extension().string();
+    const std::filesystem::path path = std::filesystem::u8path(subtitle_file);
+    std::string extension = path.extension().u8string();
     std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char ch) {
         return static_cast<char>(std::tolower(ch));
     });
@@ -276,7 +276,7 @@ bool VideoPlayer::loadExternalSubtitle(const std::string& subtitle_file) {
         return false;
     }
 
-    auto parser = subtitle::createParserForPath(path.string());
+    auto parser = subtitle::createParserForPath(subtitle_file);
     if (!parser) {
         LOG_WARNING("No subtitle parser available for: " << subtitle_file);
         return false;
@@ -284,7 +284,7 @@ bool VideoPlayer::loadExternalSubtitle(const std::string& subtitle_file) {
 
     bool parsed = false;
     try {
-        parsed = parser->parseFile(path.string());
+        parsed = parser->parseFile(subtitle_file);
     } catch (const std::exception& ex) {
         LOG_WARNING("Subtitle parser raised exception: " << ex.what());
         return false;
@@ -297,7 +297,7 @@ bool VideoPlayer::loadExternalSubtitle(const std::string& subtitle_file) {
         return false;
     }
 
-    subtitle_path_ = path.string();
+    subtitle_path_ = subtitle_file;
     subtitle_items_ = parser->items();
     core_player_->setExternalSubtitles(subtitle_items_, subtitle_path_);
     LOG_INFO("Loaded external subtitle: " << subtitle_path_ << " entries=" << subtitle_items_.size());

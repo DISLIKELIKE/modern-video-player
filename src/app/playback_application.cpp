@@ -48,23 +48,45 @@ bool quitSignalReceived(const char* stage) {
     return true;
 }
 
-bool tryResolveInteractiveMediaInput(const std::string& raw_input,
+// Expands a single local file to its folder; returns the index of that file, or 0 when not expanded.
+size_t expandSingleFileToFolder(playlist::PlaylistManager& playlist_manager, const char* source) {
+    if (playlist_manager.size() != 1) {
+        return 0;
+    }
+    const std::string media_path = playlist_manager.items().front().uri;
+    std::string failure_reason;
+    std::optional<FolderPlaylist> folder = buildFolderPlaylist(media_path, &failure_reason);
+    if (!folder) {
+        Logger::info(std::string("[播放列表][同目录展开] 跳过；来源=") + source + "；原因=" + failure_reason +
+                     "；路径=" + media_path);
+        return 0;
+    }
+    Logger::info(std::string("[播放列表][同目录展开] 完成；来源=") + source + "；文件数=" +
+                 std::to_string(folder->manager.size()) + "；起始序号=" + std::to_string(folder->start_index) +
+                 "；路径=" + media_path);
+    playlist_manager = std::move(folder->manager);
+    return folder->start_index;
+}
+
+bool tryResolveInteractiveMediaInput(const std::string& dropped_utf8,
                                      playlist::PlaylistManager& playlist_manager,
+                                     size_t& start_index,
                                      std::string& normalized_input,
                                      std::string& error) {
     playlist_manager = playlist::PlaylistManager{};
+    start_index = 0;
     normalized_input.clear();
     error.clear();
 
-    if (raw_input.empty()) {
+    if (dropped_utf8.empty()) {
         error = "empty input";
         return false;
     }
 
-    normalized_input = raw_input;
-    if (raw_input.find("://") == std::string::npos) {
+    normalized_input = dropped_utf8;
+    if (dropped_utf8.find("://") == std::string::npos) {
         std::error_code ec;
-        std::filesystem::path fs_path(raw_input);
+        const std::filesystem::path fs_path = pathFromUtf8(dropped_utf8);
         if (!std::filesystem::exists(fs_path, ec) || ec) {
             error = "path does not exist";
             return false;
@@ -78,7 +100,7 @@ bool tryResolveInteractiveMediaInput(const std::string& raw_input,
 
         ec.clear();
         const std::filesystem::path canonical_path = std::filesystem::weakly_canonical(fs_path, ec);
-        normalized_input = (!ec ? canonical_path : fs_path.lexically_normal()).string();
+        normalized_input = (!ec ? canonical_path : fs_path.lexically_normal()).u8string();
     }
 
     playlist_manager = buildPlaylistFromInputs({normalized_input});
@@ -86,6 +108,7 @@ bool tryResolveInteractiveMediaInput(const std::string& raw_input,
         error = "no playable items built from input";
         return false;
     }
+    start_index = expandSingleFileToFolder(playlist_manager, "拖放");
     return true;
 }
 
@@ -141,6 +164,7 @@ render::VideoRendererPtr createIdleRendererWindow(const input::HotkeyManager& ho
 
 bool waitForIdlePlaylistSelection(const input::HotkeyManager& hotkey_manager,
                                   playlist::PlaylistManager& playlist_manager,
+                                  size_t& start_index,
                                   std::string& normalized_input,
                                   bool& quit_requested) {
     normalized_input.clear();
@@ -172,7 +196,7 @@ bool waitForIdlePlaylistSelection(const input::HotkeyManager& hotkey_manager,
         std::string dropped_path;
         if (idle_input_source->consumeOpenFileRequest(dropped_path)) {
             std::string error;
-            if (!tryResolveInteractiveMediaInput(dropped_path, playlist_manager, normalized_input, error)) {
+            if (!tryResolveInteractiveMediaInput(dropped_path, playlist_manager, start_index, normalized_input, error)) {
                 Logger::warning("Ignoring dropped input: " + dropped_path + " reason=" + error);
                 continue;
             }
@@ -212,8 +236,11 @@ int runPlaybackApplication([[maybe_unused]] int argc,
 
     playlist::PlaylistManager playlist_manager = buildPlaylistFromInputs(cli_args.media_inputs);
     const bool interactive_idle_mode = playlist_manager.empty();
-    size_t current_index = 0;
+    const bool single_file_input = playlist_manager.size() == 1;
+    size_t current_index = expandSingleFileToFolder(playlist_manager, "命令行");
+    // A saved index belongs to an earlier list; for a single opened file, start at that file instead.
     if (!interactive_idle_mode &&
+        !single_file_input &&
         app_settings.resume_last_playlist &&
         app_settings.last_playlist_index >= 0) {
         const size_t saved_index = static_cast<size_t>(app_settings.last_playlist_index);
@@ -295,8 +322,10 @@ int runPlaybackApplication([[maybe_unused]] int argc,
             }
 
             std::string accepted_input;
+            size_t accepted_start_index = 0;
             if (!waitForIdlePlaylistSelection(g_player->hotkeyManager(),
                                               playlist_manager,
+                                              accepted_start_index,
                                               accepted_input,
                                               quit_requested)) {
                 if (quit_requested) {
@@ -305,13 +334,14 @@ int runPlaybackApplication([[maybe_unused]] int argc,
                 continue;
             }
 
-            current_index = 0;
+            current_index = accepted_start_index;
             Logger::info("Opening dropped media from idle window: " + accepted_input);
         }
 
         bool replacement_requested = false;
         std::string replacement_input;
         playlist::PlaylistManager replacement_playlist;
+        size_t replacement_start_index = 0;
 
         while (!quit_requested && current_index < playlist_manager.size()) {
             if (quitSignalReceived("打开媒体前")) {
@@ -359,7 +389,8 @@ int runPlaybackApplication([[maybe_unused]] int argc,
                 std::string dropped_path;
                 if (g_player->consumeOpenFileRequest(dropped_path)) {
                     std::string error;
-                    if (tryResolveInteractiveMediaInput(dropped_path, replacement_playlist, replacement_input, error)) {
+                    if (tryResolveInteractiveMediaInput(
+                            dropped_path, replacement_playlist, replacement_start_index, replacement_input, error)) {
                         replacement_requested = true;
                         Logger::info("Dropped media will replace current playback: " + replacement_input);
                         g_player->stop();
@@ -369,8 +400,14 @@ int runPlaybackApplication([[maybe_unused]] int argc,
                 }
 
                 if (g_player->consumeNextItemRequest()) {
-                    next_requested = true;
-                    break;
+                    if (current_index + 1 >= playlist_manager.size()) {
+                        Logger::info("[播放列表][下一项] 已是最后一项，继续播放当前项；结果=跳过；序号=" +
+                                     std::to_string(current_index + 1) + "/" +
+                                     std::to_string(playlist_manager.size()));
+                    } else {
+                        next_requested = true;
+                        break;
+                    }
                 }
                 if (g_player->consumePreviousItemRequest()) {
                     previous_requested = true;
@@ -414,7 +451,7 @@ int runPlaybackApplication([[maybe_unused]] int argc,
 
         if (replacement_requested) {
             playlist_manager = std::move(replacement_playlist);
-            current_index = 0;
+            current_index = replacement_start_index;
             session_subtitle_override.clear();
             Logger::info("Switching to dropped media playlist: " + replacement_input);
             continue;

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -1461,7 +1462,7 @@ ParsedAssText parseAssText(const std::string& raw_text,
 }  // namespace
 
 bool AssParser::parseFile(const std::string& file_path) {
-    std::ifstream input(file_path, std::ios::binary);
+    std::ifstream input(std::filesystem::u8path(file_path), std::ios::binary);
     if (!input.good()) {
         return false;
     }

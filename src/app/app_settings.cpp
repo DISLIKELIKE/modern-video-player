@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/playlist_inputs.h"
 #include "app/subtitle_policy_text.h"
 #include "ascii_text.h"
 #include "logger.h"
@@ -275,13 +276,13 @@ std::string detectAutoSubtitlePath(const std::string& media_uri) {
     }
 
     std::error_code ec;
-    std::filesystem::path candidate(media_uri);
+    const std::filesystem::path candidate = pathFromUtf8(media_uri);
     for (const char* extension : {".ass", ".ssa", ".srt"}) {
         std::filesystem::path subtitle_candidate = candidate;
         subtitle_candidate.replace_extension(extension);
         if (std::filesystem::exists(subtitle_candidate, ec) && !ec &&
             std::filesystem::is_regular_file(subtitle_candidate, ec) && !ec) {
-            return subtitle_candidate.string();
+            return subtitle_candidate.u8string();
         }
         ec.clear();
     }

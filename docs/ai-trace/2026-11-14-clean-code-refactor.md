@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | 中文路径拖放/打开修复；单文件展开为同目录播放列表；首末项 PageUp/PageDown 停留 | 用户反馈（T17 人工验证时发现） | Debug/Release 构建通过；CTest 8/8；回归一致；端到端按键驱动通过 |
 | 2026-12-03 | T17 VideoPlayer 去除重复状态、core_player_ 改 const；PlayerCore::open() 重新应用音量/倍速 | 按计划（用户确认行为变化与计划修正） | Debug/Release 构建通过；CTest 7/7；回归一致；专项对照一致；临时探针 PASS；人工项待用户验证 |
 | 2026-12-03 | compare_refactor_regression.ps1 取签名前拼回被日志拆开的报告行 | 用户选择插行处理方案 1 | 4 份历史插行输出转为一致；正常输出不受影响；反例仍报不一致 |
 | 2026-12-03 | T24 linux_checks.cpp 非 Linux 提前返回后的代码移入 #else；仅 Linux 辅助函数加 __linux__ 条件 | 按计划清理 C4702 | C4702 79→0；Debug/Release 构建通过；CTest 7/7；回归一致；5 个 Linux 检查新旧输出逐字节一致 |
@@ -489,7 +490,51 @@
   字幕关 → 连续两轮 open/play/close，两轮读取均为 0.30/1.50/0；裁剪正确；`result=PASS`。
 - 待用户验证（人工）：播放中按 `+`/`-` 改音量后 PageDown 切下一项，音量保持；退出后 `config/player_settings.ini` 的
   `player.volume_percent` 为调整后的值。
-- 结论：自动验证通过；人工项待用户验证。
+- 结论：自动验证通过；用户 2026-12-03 确认人工项通过。已提交 `2225254`（未推送）。
+
+## 中文路径与同目录播放列表（2026-12-04）
+
+任务级别：标准任务（改变运行行为）。用户确认方案：单个本地文件（命令行与拖放）自动加入同目录媒体、从当前文件开始；
+文件名自然排序；只收 mp4/mkv/avi/mov/webm/flv/ts/m2ts/wmv/m4v，不递归；最后一项 PageDown 停在当前项并记日志。
+
+### 修改前流程与根因（证据）
+- 中文路径：用户日志 `build-vs2022-x64/Release/logs/modern-video-player.log` 22:32:17 为
+  `Ignoring dropped input: …\juren-30s - \xE5\x89\xAF\xE6\x9C\xAC.mp4 reason=path does not exist`，字节为 UTF-8 的“副本”。
+  路径来源均为 UTF-8：SDL 拖放事件、SDL2main 提供的 argv（实测：命令行中文路径的 `is_regular_file` 返回 ec=3，而
+  `--probe-file` 经 FFmpeg（UTF-8）打开正常）。代码用 `std::filesystem::path(std::string)` 按系统 ANSI（ACP=936）解释，导致中文路径存在性
+  检查失败；外部字幕的 `std::ifstream(std::string)` 同理。
+- PageDown：单个文件时播放列表只有 1 项，用户日志 22:32:50 显示 PageDown 后回到空闲窗口。另核实：`PlayerCore::pumpEvents`
+  收到下一项/上一项请求时自行 `stop()`，使应用层无法实现“末项停留”（首次端到端测试中末项 PageDown 后列表结束）。
+
+### 修改内容
+- `include/app/playlist_inputs.h`、`src/app/playlist_inputs.cpp`：新增 `pathFromUtf8`（`u8path`）与 `buildFolderPlaylist`（同目录列举、
+  扩展名白名单、自然排序、返回起始序号与失败原因）；`buildPlaylistFromInputs` 的扩展名/标题改用 UTF-8 解释。播放列表项 uri/title 均为 UTF-8。
+- `src/app/playback_application.cpp`：拖放路径保持 UTF-8，存在性检查与规范化经 `pathFromUtf8`/`u8string`；新增 `expandSingleFileToFolder`（命令行与拖放
+  均调用）；单文件输入时不再使用设置中保存的 `last_playlist_index`（属于旧列表）；PageDown 在末项、记录
+  `[播放列表][下一项] 已是最后一项，继续播放当前项` 后不切换。日志 `[播放列表][同目录展开] 完成/跳过；来源…；原因…`。
+- `src/core/player_core.cpp`：`pumpEvents` 收到下一项/上一项请求时只置标记，不再 `stop()`；切换时应用层原有的
+  `stop()/close()` 负责停止。其他调用方已核实无（诊断代码不使用该请求）。上一项在第一项时保持原行为（重播当前项）。
+- `src/app/app_settings.cpp` `detectAutoSubtitlePath`、`src/video_player.cpp` `loadExternalSubtitle`、`src/subtitle/srt_parser.cpp`、
+  `src/subtitle/ass_parser.cpp`：外部字幕路径按 UTF-8 解释（`u8path`），支持中文路径的同名字幕。
+- 新增 `tests/playlist_inputs_tests.cpp` 与 CTest `app_playlist_inputs`（6 例：中文目录自然排序/扩展名过滤/不递归、中文文件名起始项、
+  单项标题 UTF-8、不存在文件带原因、非视频扩展名、URL）。
+- 加密处理：`src/app/app_settings.cpp` 改前磁盘为封装态，经 git 通道取明文（与 HEAD 一致），密文备份写入 `encrypted-originals/`。
+  其余文件均在 `tmp/edit-folder/*.txt` 编辑后 Move-Item 落位。过程中一次先 Move 到 `.h/.cpp` 名的临时文件被加密驱动封装、
+  后经文本转码损坏，已删除重建（未落位）；最终入库文件均校验非 `%TSD-Header-###%`。
+
+### 边界
+- 已覆盖：中文目录/文件名（含空格）、大小写扩展名、子目录不递归、非视频文件、URL、不存在文件、末项 PageDown。
+- 不变：多个文件或 m3u8 输入；诊断命令（`--playlist-flow-check` 不走展开）；设置文件格式。
+- 未覆盖：大目录（数千文件）的列举耗时；网络共享目录；非 Windows 平台（`u8path` 在 POSIX 为原样字节，未实测）。
+
+### 验证记录
+- Debug/Release 构建退出码 0，无新增警告；CTest 两配置 8/8；回归 `logs/after-folder-Debug.txt`/`-Release.txt` `SIGNATURE IDENTICAL`；
+  `--delay-adjust-check`、`--subtitle-ownership-check` 新旧退出码与报告键一致。
+- 端到端（`tmp/folder-e2e/drive3.ps1`：启动 Release、置前 SDL 窗口并发送真实按键）：`%TEMP%\mvp-folder-e2e\中文目录` 下
+  `a10.mp4`、`a2.mp4`、`巨人 - 副本.mp4`，命令行打开 `a2.mp4` → 展开 3 项起始 0；PageDown×3 依次打开 a10、巨人 - 副本、
+  第 3 次记录“已是最后一项”且继续播放；按 Q 退出码 0。直接打开中文文件名 → 起始序号 2、打开成功。
+- 待用户验证：窗口拖入中文文件名（拖放路径来自 SDL 事件，未自动化）。
+- 结论：自动验证通过；拖放中文文件待用户确认。
 
 ## 解密与提交记录（2026-12-02）
 
