@@ -25,7 +25,10 @@ ControlSubmitResult ControlMailbox::submit(ControlCommand command) {
                     << "；当前会话=" << current << "；结果=跳过；原因=旧会话");
         return ControlSubmitResult::RejectedStaleSession;
     }
-    if (queue_.size() >= capacity_) {
+    const bool is_close = command.type == ControlCommandType::Close;
+    // Close 额外保留 1 个位置，保证队列满时仍能关闭。
+    const std::size_t limit = is_close ? capacity_ + 1 : capacity_;
+    if (queue_.size() >= limit) {
         lock.unlock();
         LOG_WARNING("[控制邮箱][CommandId=" << command.command_id << "][提交] 命令被拒绝；类型="
                     << controlCommandTypeName(command.type) << "；容量=" << capacity_
@@ -33,7 +36,7 @@ ControlSubmitResult ControlMailbox::submit(ControlCommand command) {
         return ControlSubmitResult::RejectedFull;
     }
 
-    if (command.type == ControlCommandType::Close) {
+    if (is_close) {
         queue_.push_front(std::move(command));
     } else {
         queue_.push_back(std::move(command));

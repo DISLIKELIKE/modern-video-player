@@ -41,6 +41,28 @@ void testRejectAfterClose() {
     expect(!mailbox.waitPop(out, std::chrono::milliseconds(0)), "关闭且空时 waitPop 应返回 false");
 }
 
+void testCloseUsesReservedSlot() {
+    ControlMailbox mailbox(2);
+    mailbox.submit(makeCommand(1, ControlCommandType::Play));
+    mailbox.submit(makeCommand(2, ControlCommandType::Pause));
+    expect(mailbox.submit(makeCommand(3, ControlCommandType::Close)) == ControlSubmitResult::Accepted, "满时 Close 应使用保留位");
+    expect(mailbox.submit(makeCommand(4, ControlCommandType::Close)) == ControlSubmitResult::RejectedFull, "保留位已用时第二个 Close 应拒绝");
+    expect(mailbox.submit(makeCommand(5, ControlCommandType::Stop)) == ControlSubmitResult::RejectedFull, "普通命令不得占用保留位");
+    ControlCommand out{};
+    expect(mailbox.waitPop(out, std::chrono::milliseconds(0)) && out.command_id == 3, "保留位中的 Close 应位于队首");
+}
+
+void testMultipleCloseLastFirst() {
+    ControlMailbox mailbox(4);
+    mailbox.submit(makeCommand(1, ControlCommandType::Play));
+    mailbox.submit(makeCommand(2, ControlCommandType::Close));
+    mailbox.submit(makeCommand(3, ControlCommandType::Close));
+    ControlCommand out{};
+    expect(mailbox.waitPop(out, std::chrono::milliseconds(0)) && out.command_id == 3, "后提交的 Close 先取出");
+    expect(mailbox.waitPop(out, std::chrono::milliseconds(0)) && out.command_id == 2, "先提交的 Close 其次");
+    expect(mailbox.waitPop(out, std::chrono::milliseconds(0)) && out.command_id == 1, "普通命令最后");
+}
+
 void testRejectStaleSession() {
     ControlMailbox mailbox(4);
     mailbox.setCurrentSession(5);
@@ -117,6 +139,10 @@ int main() {
         testCloseWakesWaiter();
         ++cases;
         testClosePendingOrder();
+        ++cases;
+        testCloseUsesReservedSlot();
+        ++cases;
+        testMultipleCloseLastFirst();
         ++cases;
     } catch (const std::exception& ex) {
         std::cerr << "[控制邮箱测试][失败] 已通过用例=" << cases << "；原因=" << ex.what() << std::endl;

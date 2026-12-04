@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T25 修订：Close 在队列满时使用 1 个保留位；新增 2 个用例；提交 VideoPlayer 接入方案待审 | 用户确认 3 项 | 构建 0 警告；CTest 10/10；邮箱测试重复 50 次通过 |
 | 2026-12-04 | T25 新增独立 ControlMailbox 原型与 CTest core_control_mailbox（未接入播放流程） | 按计划（交付后停止） | 构建 0 警告；CTest 10/10；邮箱测试重复 50 次通过；回归一致 |
 | 2026-12-04 | T22 PlayerCore 5 个 FFmpeg 资源成员改为 unique_ptr+自定义删除器（新增 video_decoder_resources） | 按计划 | 构建 0 警告；CTest 9/9；回归一致；5 项专项检查与 17 样本 PASS |
 | 2026-12-04 | T23 Demuxer 新增加锁的 videoCodecName/codecParameters；player_core 中 open/initDecoders 改用新接口 | 按计划 | 构建 0 警告；CTest 9/9；回归一致；17 样本格式回归 PASS 且新旧版解码路径一致 |
@@ -748,6 +749,31 @@
   - CTest 两配置 10/10（新增 `core_control_mailbox` 通过）；Release 下 `--repeat until-fail:50` 全部通过；直接运行输出“用例数=6”，退出 0。
   - 回归 `logs/after-T25-Release.txt` 与基线 `SIGNATURE IDENTICAL`；`git grep` 确认 `src/`、`include/` 中除自身外无引用，未接入播放流程。
 - 结论：原型通过；接入方案待用户确认。
+
+### T25 用户确认与修订（2026-12-04）
+
+- 用户答复：① 队列满时 Close 要有保留位；② 多个 Close 后提交者在前可以接受；③ 邮箱接在 `VideoPlayer`。
+- 修订（仅 `src/core/control_mailbox.cpp`、`tests/control_mailbox_tests.cpp`）：Close 的容量上限为 `capacity + 1`，普通命令仍为 `capacity`；保留位已被 Close 占用时再提交 Close 返回 `RejectedFull`。新增用例 `testCloseUsesReservedSlot`、`testMultipleCloseLastFirst`（共 8 个）。
+- 验证：Debug/Release 构建 0 警告 0 错误（`logs/t25b-build-*.txt`）；CTest 两配置 10/10；`core_control_mailbox` 重复 50 次通过；直接运行退出 0。
+
+### T25 接入 VideoPlayer 方案（待用户审核，未实施）
+
+- 目标：`VideoPlayer` 提供异步控制入口，任意线程可提交命令；命令在调用 `pumpEvents()` 的线程上按序执行，并产生 `ControlResult` 回执。
+- 输入：`submitOpen(path)`、`submitPlay()`、`submitPause()`、`submitSeek(seconds)`、`submitStop()`、`submitClose()`，返回 `ControlSubmitResult` 与分配的 `command_id`。
+- 输出：`std::vector<ControlResult> consumeControlResults()`（轮询取回执，内部用独立互斥量保护）。
+- 处理流程：
+  1. `VideoPlayer` 持有 `ControlMailbox`（容量 32）、`std::atomic<uint64_t>` 命令号与会话号。
+  2. 提交：`Open` 使用“当前会话+1”，其余命令使用当前会话；邮箱按既有规则拒绝时立即写入 `Rejected` 回执。
+  3. 执行：`pumpEvents()` 先调用原 `core_player_->pumpEvents()`，再以 0 超时循环 `waitPop` 取完当前命令并调用现有同步 `open/play/pause/seek/stop/close`；`Open` 成功后 `setCurrentSession(新会话)`，失败回执 `Failed`。
+  4. `~VideoPlayer()`：先 `mailbox.close()`，剩余命令记为 `Cancelled` 并写日志，再执行原 `close()`。`VideoPlayer::close()`（单个媒体关闭）不关闭邮箱。
+- 选择在 `pumpEvents()` 线程执行的原因：SDL 窗口/渲染器创建在 `open()` 内，须与事件泵在同一线程；不新增工作线程，避免跨线程调用 `PlayerCore`。
+- 验收：新增 CTest 或诊断检查覆盖“提交→pump→回执 Completed”“旧会话命令被拒”“析构时剩余命令 Cancelled”；既有 CTest、回归签名、17 样本保持不变。
+- 不在范围内：不改 `PlayerCore`/`IVideoRenderer` 声明；不改现有同步 API 与 `playback_application.cpp` 播放循环；不删除同步 API。
+- 待确认项：
+  1. 同步 API 与异步 API 并存（诊断代码 100+ 处使用同步 API）是否认可？
+  2. 回执用轮询 `consumeControlResults()` 还是注册回调？
+  3. 命令在 `pumpEvents()` 线程执行是否认可？
+  4. 本步是否只加 API 与测试，不改应用主循环？
 
 ## 解密与提交记录（2026-12-02）
 
