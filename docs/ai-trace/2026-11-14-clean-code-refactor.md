@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T25 新增独立 ControlMailbox 原型与 CTest core_control_mailbox（未接入播放流程） | 按计划（交付后停止） | 构建 0 警告；CTest 10/10；邮箱测试重复 50 次通过；回归一致 |
 | 2026-12-04 | T22 PlayerCore 5 个 FFmpeg 资源成员改为 unique_ptr+自定义删除器（新增 video_decoder_resources） | 按计划 | 构建 0 警告；CTest 9/9；回归一致；5 项专项检查与 17 样本 PASS |
 | 2026-12-04 | T23 Demuxer 新增加锁的 videoCodecName/codecParameters；player_core 中 open/initDecoders 改用新接口 | 按计划 | 构建 0 警告；CTest 9/9；回归一致；17 样本格式回归 PASS 且新旧版解码路径一致 |
 | 2026-12-04 | T21 新增 SdlSubsystemGuard（SDL 引用计数）；渲染器/Display/AudioPlayer 各自持有子系统引用，删除无条件 SDL_Quit | 按计划（守卫语义经用户确认） | 构建 0 警告；CTest 9/9；回归一致；渲染器回退与三种后端关闭重开 PASS |
@@ -720,6 +721,33 @@
   - Release：`--frame-step-check`、`--screenshot-check`、`--forced-failsession-check ... 2200` 退出 0 且 PASS；`MVP_RENDERER_BACKEND=software` 下 `--screenshot-check`、`--seek-burst-serial-check ... 6` 退出 0 且 PASS（`logs/t22-accept-*.txt`）。
   - 17 样本：`tools/run_all_checks.ps1` 退出 0，`logs/t22-all-checks.txt` 17 行全部 PASS。
 - 结论：通过。
+
+## T25 异步控制邮箱原型（2026-12-04）
+
+任务级别：标准任务（独立原型，不接入播放流程）。依据计划文档第 4 章 T25；未修改 `PlayerCore`/`VideoPlayer`/`IVideoRenderer` 任何声明。**交付后停止，等待用户确认接入方案。**
+
+- 前置查阅（编辑器读文件通道，`C:/Users/PVT01/Desktop/ai-agents/ai守则/LLFC-Concurrency/`）：`90-AI检索入口.md`、`06-条件变量与线程安全队列.md`、`09-Actor与CSP.md`、`26-线程池原理和实现.md`、`28-中断线程.md`。采用条款：
+  - 06：等待必须带谓词（`wait_for(lock, timeout, [closed_ || !queue_.empty()])`），不得“收到通知就取队头”；等待、读取、出队在同一接口内完成，避免“先判空再取”的组合竞争。笔记指出原示例无关闭/超时/容量，本原型按计划接口自行补齐，不属于知识库结论。
+  - 09：有界通道由队列+锁+条件变量+容量+关闭状态组成；关闭是在状态保护下记录并唤醒等待方，不等于销毁对象。本原型发送侧不阻塞（满即拒绝），故只有一个 `not_empty_` 条件变量。
+  - 26：停止请求与“已提交任务全部完成”是两件事——`close()` 返回未执行命令，由调用方回执 `Cancelled`，不静默丢弃。
+  - 28：只设标志不唤醒会让挂起线程无法重新检查；`close()` 先在锁内置 `closed_`，再 `notify_all()`。请求中断不等于线程已退出，测试中等待线程用 `join()` 回收，未使用 detach。
+  - 知识库为参考资料，以上不代表并发正确性已被形式化证明；证据见下方测试。
+- 新增文件：
+  1. `include/core/control_mailbox.h`：计划固定的枚举、`ControlCommand`/`ControlResult` 与 `ControlMailbox` 接口；另加 `controlCommandTypeName()` 供日志使用；`ControlMailbox` 禁止复制。
+  2. `src/core/control_mailbox.cpp`：
+     - `submit`：锁内依次判断已关闭 → `RejectedClosed`；`session_id < current` → `RejectedStaleSession`；`size >= capacity` → `RejectedFull`；`Close` 类型 `push_front`，其余 `push_back`；解锁后 `notify_one`。容量为 0 时按 1 处理。
+     - `waitPop`：谓词超时等待；超时返回 false；关闭且空返回 false；否则取队首。
+     - `close`：锁内置关闭，按队列顺序收集非 `Close` 命令并清空队列，解锁后 `notify_all`。重复调用返回空列表。
+  3. `tests/control_mailbox_tests.cpp`：6 个必测用例（容量满拒绝、关闭后拒绝、旧会话拒绝、Close 插队、close 唤醒阻塞中的 waitPop（等待 10 秒上限、独立线程、`join` 回收、断言被唤醒且耗时 < 5 秒）、close 返回剩余命令按入队顺序且不含 Close）。
+  4. `CMakeLists.txt`：`MVP_PLAYER_SOURCES` 加入 `src/core/control_mailbox.cpp`；新增 `mvp_control_mailbox_tests` 与 CTest `core_control_mailbox`（TIMEOUT 30）。
+- 日志：拒绝提交记 Warning（含 CommandId、类型、会话/容量、原因），关闭记 Info（未执行命令数）；接受与取出属高频路径不记日志；全部在解锁后输出。
+- 边界：已覆盖——容量满、关闭后提交/取出、旧会话、Close 优先、阻塞等待中关闭、剩余命令顺序。未覆盖（待接入设计确认）——多个 Close 之间的顺序（后提交的在前）、队列已满时 Close 同样被拒绝、`ControlResult` 回执通道、多消费者。工业视觉相关边界（图像/ROI/设备）不适用。
+- 加密处理：3 个新文件在 `tmp/t25/*.txt` 编写，经二次中转统一为 `include/src` BOM+LF、`tests` 无 BOM+LF 后 Move-Item 落位，文件头均非 `%TSD-Header-###%`。
+- 验证：
+  - CMake 重新配置退出 0；Debug/Release 构建退出 0、`warning (C|LNK)` 0、` error ` 0（`logs/t25-build-*.txt`）。
+  - CTest 两配置 10/10（新增 `core_control_mailbox` 通过）；Release 下 `--repeat until-fail:50` 全部通过；直接运行输出“用例数=6”，退出 0。
+  - 回归 `logs/after-T25-Release.txt` 与基线 `SIGNATURE IDENTICAL`；`git grep` 确认 `src/`、`include/` 中除自身外无引用，未接入播放流程。
+- 结论：原型通过；接入方案待用户确认。
 
 ## 解密与提交记录（2026-12-02）
 

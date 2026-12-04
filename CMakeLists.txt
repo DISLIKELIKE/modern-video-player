@@ -412,6 +412,7 @@ set(MVP_PLAYER_SOURCES
     src/core/playback_strategy.cpp
     src/core/player_core.cpp
     src/core/video_decoder_resources.cpp
+    src/core/control_mailbox.cpp
     src/platform/env.cpp
     src/platform/platform_capabilities.cpp
     src/platform/hw_device_factory.cpp
@@ -555,6 +556,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME core_decoder_order COMMAND mvp_decoder_factory_tests)
     set_tests_properties(core_decoder_order PROPERTIES TIMEOUT 15)
+    add_executable(mvp_control_mailbox_tests tests/control_mailbox_tests.cpp)
+    target_link_libraries(mvp_control_mailbox_tests PRIVATE mvp_core)
+    if(MSVC)
+        target_compile_options(mvp_control_mailbox_tests PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
+    endif()
+    add_test(NAME core_control_mailbox COMMAND mvp_control_mailbox_tests)
+    set_tests_properties(core_control_mailbox PROPERTIES TIMEOUT 30)
     add_test(NAME player_version COMMAND $<TARGET_FILE:${PROJECT_NAME}> --version)
     set_tests_properties(player_version PROPERTIES
         PASS_REGULAR_EXPRESSION "1\\.0\\.0" TIMEOUT 15)
