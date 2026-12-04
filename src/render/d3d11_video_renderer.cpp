@@ -1205,8 +1205,9 @@ bool extractHdr10Metadata(const AVFrame* frame,
         any_metadata = true;
     }
     if (content_light) {
-        out_metadata.MaxContentLightLevel = content_light->MaxCLL;
-        out_metadata.MaxFrameAverageLightLevel = content_light->MaxFALL;
+        out_metadata.MaxContentLightLevel = static_cast<UINT16>(std::min<unsigned int>(content_light->MaxCLL, 0xFFFFu));
+        out_metadata.MaxFrameAverageLightLevel =
+            static_cast<UINT16>(std::min<unsigned int>(content_light->MaxFALL, 0xFFFFu));
         any_metadata = true;
     }
 

@@ -1,5 +1,8 @@
 ﻿cmake_minimum_required(VERSION 3.15)
 project(modern-video-player VERSION 1.0.0 LANGUAGES C CXX)
+if(POLICY CMP0144)
+    cmake_policy(SET CMP0144 NEW)
+endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -164,9 +167,9 @@ message(STATUS "Feature switches: D3D11_RENDERER=${MVP_ENABLE_D3D11_RENDERER} OP
 
 set(PLATFORM_EXTRA_INCLUDE_DIRS "")
 set(PLATFORM_EXTRA_LIBRARIES "")
+set(PLATFORM_EXTRA_LINK_DIRS "")
 
 if(WIN32)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W4")
     set(SDL2_EXTERNAL_DIR "")
     set(FFMPEG_EXTERNAL_DIR "")
 
@@ -184,8 +187,8 @@ if(WIN32)
     if(NOT SDL2_FOUND OR NOT SDL2_LIBRARIES)
         set(SDL2_PATH "${CMAKE_SOURCE_DIR}/external/SDL2")
         if(EXISTS ${SDL2_PATH})
-            include_directories(${SDL2_PATH}/include)
-            link_directories(${SDL2_PATH}/lib/x64)
+            list(APPEND PLATFORM_EXTRA_INCLUDE_DIRS ${SDL2_PATH}/include)
+            list(APPEND PLATFORM_EXTRA_LINK_DIRS ${SDL2_PATH}/lib/x64)
             set(SDL2_LIBRARIES SDL2main SDL2 SDL2)
             set(SDL2_EXTERNAL_DIR ${SDL2_PATH})
             set(SDL2_FOUND TRUE)
@@ -228,7 +231,6 @@ if(WIN32)
         set(FFMPEG_PATH "${CMAKE_SOURCE_DIR}/external/ffmpeg")
         if(EXISTS ${FFMPEG_PATH})
             set(FFMPEG_INCLUDE_DIRS ${FFMPEG_PATH}/include)
-            include_directories(${FFMPEG_INCLUDE_DIRS})
 
             find_library(AVFORMAT_LIBRARY avformat PATHS ${FFMPEG_PATH}/lib NO_DEFAULT_PATH)
             find_library(AVCODEC_LIBRARY avcodec PATHS ${FFMPEG_PATH}/lib NO_DEFAULT_PATH)
@@ -267,7 +269,7 @@ if(WIN32)
         endif()
     else()
         if(EXISTS ${QUILL_ROOT})
-            include_directories(${QUILL_ROOT}/include)
+            set(QUILL_INCLUDE_DIRS ${QUILL_ROOT}/include)
             set(QUILL_LIBRARIES "")
             set(QUILL_FOUND TRUE)
         else()
@@ -396,14 +398,6 @@ if(NOT MVP_ENABLE_D3D11_RENDERER AND NOT MVP_ENABLE_OPENGL_RENDERER AND NOT MVP_
     message(FATAL_ERROR "At least one renderer must be enabled: ENABLE_D3D11_RENDERER / ENABLE_OPENGL_RENDERER / ENABLE_SDL_RENDERER / ENABLE_VULKAN_RENDERER")
 endif()
 
-include_directories(
-    ${CMAKE_BINARY_DIR}/generated
-    ${CMAKE_SOURCE_DIR}/include
-    ${SDL2_INCLUDE_DIRS}
-    ${QUILL_INCLUDE_DIRS}
-    ${PLATFORM_EXTRA_INCLUDE_DIRS}
-)
-
 set(MVP_PLAYER_SOURCES
     src/video_player.cpp
     src/demuxer.cpp
@@ -489,6 +483,7 @@ target_include_directories(mvp_core PUBLIC
     ${QUILL_INCLUDE_DIRS}
     ${PLATFORM_EXTRA_INCLUDE_DIRS}
 )
+target_link_directories(mvp_core PUBLIC ${PLATFORM_EXTRA_LINK_DIRS})
 target_compile_features(mvp_core PUBLIC cxx_std_17)
 
 # Application layer (CLI, settings, playlist inputs, playback loop); must not depend on diagnostics.
@@ -502,7 +497,7 @@ add_library(mvp_app STATIC
 )
 target_link_libraries(mvp_app PUBLIC mvp_core)
 if(MSVC)
-    target_compile_options(mvp_app PRIVATE /utf-8 /external:anglebrackets /external:W0)
+    target_compile_options(mvp_app PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
 endif()
 
 add_executable(${PROJECT_NAME}
@@ -533,21 +528,21 @@ if(BUILD_TESTING)
     add_executable(mvp_cli_args_tests tests/cli_args_tests.cpp)
     target_link_libraries(mvp_cli_args_tests PRIVATE mvp_app)
     if(MSVC)
-        target_compile_options(mvp_cli_args_tests PRIVATE /utf-8 /external:anglebrackets /external:W0)
+        target_compile_options(mvp_cli_args_tests PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
     endif()
     add_test(NAME app_cli_args COMMAND mvp_cli_args_tests)
     set_tests_properties(app_cli_args PROPERTIES TIMEOUT 15)
     add_executable(mvp_playlist_inputs_tests tests/playlist_inputs_tests.cpp)
     target_link_libraries(mvp_playlist_inputs_tests PRIVATE mvp_app)
     if(MSVC)
-        target_compile_options(mvp_playlist_inputs_tests PRIVATE /utf-8 /external:anglebrackets /external:W0)
+        target_compile_options(mvp_playlist_inputs_tests PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
     endif()
     add_test(NAME app_playlist_inputs COMMAND mvp_playlist_inputs_tests)
     set_tests_properties(app_playlist_inputs PROPERTIES TIMEOUT 15)
     add_executable(mvp_playback_strategy_tests tests/playback_strategy_tests.cpp)
     target_link_libraries(mvp_playback_strategy_tests PRIVATE mvp_core)
     if(MSVC)
-        target_compile_options(mvp_playback_strategy_tests PRIVATE /utf-8 /external:anglebrackets /external:W0)
+        target_compile_options(mvp_playback_strategy_tests PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
     endif()
     add_test(NAME core_playback_strategy COMMAND mvp_playback_strategy_tests)
     set_tests_properties(core_playback_strategy PROPERTIES TIMEOUT 15)
@@ -575,8 +570,8 @@ if(BUILD_TESTING)
         TIMEOUT 30)
 endif()
 if(MSVC)
-    target_compile_options(mvp_core PRIVATE /utf-8 /external:anglebrackets /external:W0)
-    target_compile_options(${PROJECT_NAME} PRIVATE /utf-8 /external:anglebrackets /external:W0)
+    target_compile_options(mvp_core PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
+    target_compile_options(${PROJECT_NAME} PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
 endif()
 target_compile_definitions(mvp_core PUBLIC
     MVP_HAVE_SOFTWARE_SDL_RENDERER=${MVP_HAVE_SOFTWARE_SDL_RENDERER}
@@ -600,12 +595,15 @@ add_library(sample_logger_plugin SHARED
 )
 target_compile_features(sample_logger_plugin PRIVATE cxx_std_17)
 if(MSVC)
-    target_compile_options(sample_logger_plugin PRIVATE /utf-8 /external:anglebrackets /external:W0)
+    target_compile_options(sample_logger_plugin PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
 endif()
 target_include_directories(sample_logger_plugin PRIVATE
+    ${CMAKE_BINARY_DIR}/generated
     ${CMAKE_SOURCE_DIR}/include
     ${SDL2_INCLUDE_DIRS}
+    ${FFMPEG_INCLUDE_DIRS}
     ${QUILL_INCLUDE_DIRS}
+    ${PLATFORM_EXTRA_INCLUDE_DIRS}
 )
 target_compile_definitions(sample_logger_plugin PRIVATE VP_PLUGIN_BUILD)
 

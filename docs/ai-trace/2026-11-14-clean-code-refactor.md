@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T24 剩余：CMP0144、C4244 饱和转换、/W4 与外部路径改为目标级 | 按计划 | 全量重建 0 警告；build.bat 两模式通过；CTest 8/8；回归一致；目标设置与改前一致 |
 | 2026-12-04 | T19 RendererDiagnostics 分组为 display_copy/opengl/d3d11；DiagnosticsSnapshot 改为单个 renderer 成员 | 按计划 | 构建通过；CTest 8/8；回归一致；4 项检查键与稳定值与旧版一致；工具脚本引用键不受影响 |
 | 2026-12-04 | 倍速经 atempo 实际生效（音频变速、音频时钟按媒体速率推进） | 用户反馈倍速不生效，选择方案 A | 构建通过；CTest 8/8；回归一致；0.5/1.0/1.5/2.0 推进比与设定一致；听感待用户验证 |
 | 2026-12-04 | T18 PlayerCore 37 个诊断计数器收拢为 RuntimeCounters | 按计划 | Debug/Release 构建通过；CTest 8/8；回归一致；3 项检查报告键与 [diag:] 键序列与旧版一致 |
@@ -609,6 +610,32 @@
     `--opengl-output-color-icc-check`（21 键）、`--performance-log-check`（169 键）退出码、报告键序列一致，模式/决策/LUT/ICC/后端/结果等稳定值一致。
   - `tools/*.ps1` 引用的 83 个报告键：新版与旧版输出中缺失的集合完全相同（47 个，均为脚本自行汇总生成的
     `windows-vulkan-check.*` 键或前缀匹配，如 `d3d11-diagnostics.hdr_output`），T19 未影响工具脚本依赖的键。
+- 结论：通过。
+
+## T24 剩余部分：构建告警与目录级设置收敛（2026-12-04）
+
+任务级别：标准任务（构建配置，行为不变）。依据计划文档 T24 节；C4702 已于 2026-12-03 完成（`e0bcc80`）。
+
+- 修改前（`logs/T24b-*-before.txt`）：配置输出 1 条 `CMP0144` 开发警告（`find_package(quill)`）；Debug/Release 全量重建各 2 条
+  C4244（`d3d11_video_renderer.cpp` HDR10 元数据 `MaxCLL/MaxFALL` 赋给 `UINT16`）；全局 `set(CMAKE_CXX_FLAGS ... /W4)`、
+  `include_directories(SDL2/FFmpeg/Quill/生成目录)`、`link_directories(SDL2)` 作用于全部目标。
+- 修改：
+  1. `CMakeLists.txt`：`project()` 后设置 `CMP0144 NEW`。核实 `external/quill` 无 CMake 包配置，`find_package(quill)` 前后均失败并走
+     头文件回退路径，策略不改变结果（配置仍输出 `Quill: enabled`）。
+  2. SDL2/FFmpeg/Quill 的外部路径不再用目录级命令：SDL 头文件与库目录放入 `PLATFORM_EXTRA_INCLUDE_DIRS`/新变量 `PLATFORM_EXTRA_LINK_DIRS`，
+     Quill 设置 `QUILL_INCLUDE_DIRS`，均经 `mvp_core` 的 `target_include_directories`/`target_link_directories(PUBLIC)` 传递；
+     删除顶层 `include_directories(...)` 块。`sample_logger_plugin` 不链接 `mvp_core`，其 PRIVATE 包含目录补齐原先经全局获得的
+     生成目录与 FFmpeg/平台头文件目录（首次构建缺 FFmpeg 头报 C1083，补齐后通过）。
+  3. 全局 `/W4` 改为在 `mvp_core`、`mvp_app`、`modern-video-player`、`sample_logger_plugin` 及 3 个测试目标上 `target_compile_options(... /W4)`。
+  4. `src/render/d3d11_video_renderer.cpp`：`MaxCLL/MaxFALL` 按计划改为 `static_cast<UINT16>(std::min<unsigned int>(…, 0xFFFFu))`
+     （超出 `UINT16` 时饱和而非截断；`<algorithm>` 已包含）。
+- 目标设置对比（解析 22 个目标×配置的 vcxproj，`logs/T24b-targets-before/after.txt`）：包含目录、警告级别、编译选项全部一致；
+  唯一差异是 `sample_logger_plugin` 不再带 SDL2 库目录（其本身不链接 SDL2，属去除多余项）。
+- 加密处理：两文件在 `tmp/t24b/*.txt` 编辑后 Move-Item 落位，文件头非 `%TSD-Header-###%`。
+- 验证：配置日志 `CMP0144` 0 次、`Quill: enabled`；Debug/Release 全量重建 0 错误、0 警告（C4244/C4702/CMP0144 均为 0）；
+  `build.bat Debug` 退出码 0、0 警告；`build.bat Debug playlist` 成功且 `build-playlist-sdk/cmake/playlist/mvp_playlist.vcxproj`
+  中 `ffmpeg/SDL2/quill` 0 处；CTest 两配置 8/8；回归 `logs/after-T24b-Debug.txt`/`-Release.txt` 一致。
+- 未验证：Linux（`pkg_check_modules` 分支未改动，其 `PLATFORM_EXTRA_*` 仍经 `mvp_core` 传递）。
 - 结论：通过。
 
 ## 解密与提交记录（2026-12-02）
