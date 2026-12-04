@@ -25,6 +25,7 @@ extern "C" {
 #include <vector>
 
 #include "input/hotkey_manager.h"
+#include "platform/sdl_subsystem.h"
 
 namespace vp {
 
@@ -133,6 +134,7 @@ private:
     void updateSeekFromMouse(int mouse_x, bool commit);
     void updateVolumeFromMouse(int mouse_x);
 
+    platform::SdlSubsystemGuard sdl_guard_;
     SDL_Window* window_{nullptr};
     SDL_Renderer* renderer_{nullptr};
     SDL_Texture* texture_{nullptr};

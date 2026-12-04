@@ -499,8 +499,9 @@ bool Display::init(int width, int height, const std::string& title) {
         close();
     }
     
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
-        std::cerr << "Error: Could not initialize SDL: " << SDL_GetError() << std::endl;
+    sdl_guard_ = platform::SdlSubsystemGuard(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
+    if (!sdl_guard_.ok()) {
+        std::cerr << "Error: Could not initialize SDL: " << sdl_guard_.lastError() << std::endl;
         return false;
     }
     
@@ -519,6 +520,7 @@ bool Display::init(int width, int height, const std::string& title) {
     
     if (!window_) {
         std::cerr << "Error: Could not create SDL window: " << SDL_GetError() << std::endl;
+        sdl_guard_ = {};
         return false;
     }
 
@@ -622,7 +624,7 @@ void Display::close() {
         window_ = nullptr;
     }
     
-    SDL_Quit();
+    sdl_guard_ = {};
     
     width_.store(0);
     height_.store(0);

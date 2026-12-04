@@ -169,6 +169,17 @@ AudioInitReport AudioPlayer::init(int sample_rate, int channels) {
     }
 #endif
 
+    sdl_audio_guard_ = platform::SdlSubsystemGuard(SDL_INIT_AUDIO);
+    if (!sdl_audio_guard_.ok()) {
+        last_init_report_.strategy = "sdl-audio-subsystem-failed";
+        last_init_report_.detail = sdl_audio_guard_.lastError();
+        last_init_report_.elapsed_ms = elapsedMillisecondsSince(init_start);
+        LOG_WARNING("[音频输出][初始化] SDL 音频子系统初始化失败；结果=失败；原因=" << last_init_report_.detail
+                    << "；处理=继续纯视频播放");
+        sdl_audio_guard_ = {};
+        return last_init_report_;
+    }
+
     SDL_AudioSpec desired_spec;
     SDL_zero(desired_spec);
     desired_spec.freq = sample_rate;
@@ -191,6 +202,7 @@ AudioInitReport AudioPlayer::init(int sample_rate, int channels) {
                     << " elapsed_ms=" << last_init_report_.elapsed_ms
                     << " detail=" << last_init_report_.detail);
         std::cerr << "Error: Could not open audio device: " << last_init_report_.detail << std::endl;
+        sdl_audio_guard_ = {};
         return last_init_report_;
     }
 
@@ -207,6 +219,7 @@ AudioInitReport AudioPlayer::init(int sample_rate, int channels) {
                   << audio_spec_.format << std::endl;
         SDL_CloseAudioDevice(audio_device_);
         audio_device_ = 0;
+        sdl_audio_guard_ = {};
         return last_init_report_;
     }
 
@@ -248,6 +261,7 @@ void AudioPlayer::close() {
     SDL_zero(audio_spec_);
     sample_rate_ = 0;
     channels_ = 0;
+    sdl_audio_guard_ = {};
 }
 
 void AudioPlayer::play(const std::vector<uint8_t>& data, double pts, double media_rate) {

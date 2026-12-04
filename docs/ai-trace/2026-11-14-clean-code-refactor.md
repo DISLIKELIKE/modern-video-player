@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T21 新增 SdlSubsystemGuard（SDL 引用计数）；渲染器/Display/AudioPlayer 各自持有子系统引用，删除无条件 SDL_Quit | 按计划（守卫语义经用户确认） | 构建 0 警告；CTest 9/9；回归一致；渲染器回退与三种后端关闭重开 PASS |
 | 2026-12-04 | T20 解码器工厂改为描述表；新增 CTest core_decoder_order | 按计划 | 测试先在旧代码上通过；构建 0 警告；CTest 9/9；回归一致；解码器输出与旧版一致 |
 | 2026-12-04 | T24 剩余：CMP0144、C4244 饱和转换、/W4 与外部路径改为目标级 | 按计划 | 全量重建 0 警告；build.bat 两模式通过；CTest 8/8；回归一致；目标设置与改前一致 |
 | 2026-12-04 | T19 RendererDiagnostics 分组为 display_copy/opengl/d3d11；DiagnosticsSnapshot 改为单个 renderer 成员 | 按计划 | 构建通过；CTest 8/8；回归一致；4 项检查键与稳定值与旧版一致；工具脚本引用键不受影响 |
@@ -651,6 +652,29 @@
 - 修改：匿名命名空间新增 `DecoderBackendDescriptor{backend, name, codecs}` 与表 `kDecoderDescriptors`（内容与原 switch 逐项相同），`findDescriptor` 查表；`probeCapabilities` 用表填充 `supported_codecs`，`backendName` 查表、未找到返回 `Unknown`；`selectBackendOrder` 未改。
 - 加密处理：源文件、测试与 CMakeLists 均在 `tmp/t20/*.txt` 编辑后 Move-Item 落位，文件头非 `%TSD-Header-###%`。
 - 验证：Debug/Release 构建 0 错误 0 警告；CTest 两配置 9/9（含 `core_decoder_order`）；回归 `logs/after-T20-Debug.txt`/`-Release.txt` 一致；`--windows-backend-check` PASS/0；`--windows-backend-check`、`--capabilities`、`--renderer-fallback-check` 中与解码器相关的输出行，与 `tmp/pre-T10-release` 旧版逐行比对，除日志时间戳与线程号外内容一致。
+- 结论：通过。
+
+## T21 SDL 子系统初始化归属统一（2026-12-04）
+
+任务级别：标准任务（资源生命周期调整，行为不变）。依据计划文档 T21 节；用户确认守卫按 SDL 引用计数实现。
+
+- 修改前（代码证据）：`display.cpp`、`d3d11_video_renderer.cpp`、`opengl_video_renderer.cpp` 各自 `SDL_Init(VIDEO|AUDIO)`，关闭时无条件 `SDL_Quit()`（会连带关闭其他组件仍在使用的子系统）；`opengl` 诊断探测手工判断是否已初始化；只有 `vulkan_video_renderer.cpp` 记录并释放自己初始化的位；`AudioPlayer` 从不初始化音频子系统，依赖渲染器顺带初始化（`PlayerCore::open` 先建渲染器再建 `AudioPlayer`）。
+- 与计划的偏差（用户确认）：计划要求按 vulkan 的“只初始化缺失位”逻辑逐字迁移。按该逻辑，`AudioPlayer` 在渲染器之后创建时什么也不拥有，“依赖渲染器顺带初始化”的问题仍在。SDL2 头文件 `SDL.h` 说明子系统初始化是引用计数的，故改为每个守卫调用一次 `SDL_InitSubSystem`、析构时调用一次 `SDL_QuitSubSystem`，各持有者互不影响。
+- 修改：
+  1. 新增 `include/platform/sdl_subsystem.h`、`src/platform/sdl_subsystem.cpp`（加入 `MVP_PLAYER_SOURCES`）：`SdlSubsystemGuard`，只可移动；`ok()`、`lastError()`；移动赋值先释放自身引用。
+  2. `vulkan_video_renderer.cpp`：删除 `ensureSdlSubsystems/releaseSdlSubsystems`，`VulkanState` 改持有 `sdl_guard`（本机 Vulkan 未编译，未构建验证）。
+  3. `display.cpp`、`d3d11_video_renderer.cpp`、`opengl_video_renderer.cpp`：`SDL_Init` 改为成员守卫；窗口创建失败与 `close()` 中的 `SDL_Quit()` 改为 `sdl_guard_ = {}`，位置均在 `SDL_DestroyWindow` 之后。
+  4. `opengl` 诊断探测改为局部 `SdlSubsystemGuard probe_guard(SDL_INIT_VIDEO)`，探测窗口销毁后随作用域释放；原先“已初始化则不动 SDL”的分支变为临时多持一份引用、结束时归还（净计数不变）。
+  5. `AudioPlayer`：新增 `sdl_audio_guard_`，打开设备前取得 `SDL_INIT_AUDIO` 引用；失败记 `[音频输出][初始化] SDL 音频子系统初始化失败…处理=继续纯视频播放`（Warning，策略名 `sdl-audio-subsystem-failed`）并返回未初始化报告，走原纯视频路径；打开设备失败、格式不支持与 `close()` 时释放。
+  6. 全局检索：`src/` 中除 `sdl_subsystem.cpp` 外已无 `SDL_Init/SDL_Quit/SDL_InitSubSystem/SDL_QuitSubSystem/SDL_WasInit` 调用（仅剩一处错误信息字符串）；`main.cpp`/诊断/应用层原本即无此类调用。
+- 未处理（计划第 5 章提到可顺带）：`display.cpp`、`audio_player.cpp` 中 `std::cerr/std::cout` 直出，未改，避免扩大范围。
+- 加密处理：10 个文件在 `tmp/t21/*.txt` 编辑或以 txt 新建后 Move-Item 落位，文件头非 `%TSD-Header-###%`。
+- 查阅：`CppQt_KnowledgeBase/10-所有权与生命周期/10-所有权与生命周期-MOC.md`、`智能指针的适用边界.md`——“我是最终清理者 → 自己写 RAII 类”，守卫为唯一所有者、禁止拷贝、可移动；无 Qt、无借用对象，相关条目不适用。
+- 验证：
+  - 重新配置 CMake；Debug/Release 构建 0 错误 0 警告；CTest 两配置 9/9；回归 `logs/after-T21-Debug.txt`/`-Release.txt` 一致。
+  - 与 `tmp/pre-T10-release` 旧版对照（退出码与报告键序列）：`--renderer-fallback-check`（依次创建/销毁多个渲染器）PASS/0；`--close-reopen-serial-check` 默认、`MVP_RENDERER_BACKEND=software`、`=opengl` 均 PASS/0；`--opengl-diagnostics`、`--opengl-output-color-check` PASS/0；`--ui-interaction-check` FAIL/2，与基线及旧版一致（既有结果）。
+  - `--performance-log-check` 在 D3D11 与 SoftwareSDL 下均 `audio_output_initialized=true`、`audio_init_strategy=sdl-open-ok`。
+- 未验证：Vulkan 渲染器（本机未启用）；Linux。
 - 结论：通过。
 
 ## 解密与提交记录（2026-12-02）

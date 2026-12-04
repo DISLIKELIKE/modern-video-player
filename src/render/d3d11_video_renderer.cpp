@@ -52,6 +52,7 @@ extern "C" {
 
 #include "logger.h"
 #include "platform/env.h"
+#include "platform/sdl_subsystem.h"
 #include "subtitle/subtitle_font_registry.h"
 
 namespace vp::render {
@@ -2440,6 +2441,7 @@ private:
     void resetHdrDiagnosticsLocked();
     void toggleFullscreen();
 
+    platform::SdlSubsystemGuard sdl_guard_;
     SDL_Window* window_{nullptr};
     std::atomic<int> width_{0};
     std::atomic<int> height_{0};
@@ -2573,8 +2575,9 @@ private:
 };
 bool D3D11VideoRenderer::Impl::init(const VideoRendererConfig& config) {
     close();
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
-        LOG_ERROR("SDL init failed: " << SDL_GetError());
+    sdl_guard_ = platform::SdlSubsystemGuard(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
+    if (!sdl_guard_.ok()) {
+        LOG_ERROR("SDL init failed: " << sdl_guard_.lastError());
         return false;
     }
 
@@ -2585,7 +2588,7 @@ bool D3D11VideoRenderer::Impl::init(const VideoRendererConfig& config) {
                                width_.load(), height_.load(), SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
     if (!window_) {
         LOG_ERROR("SDL window creation failed: " << SDL_GetError());
-        SDL_Quit();
+        sdl_guard_ = {};
         return false;
     }
     SDL_EventState(SDL_SYSWMEVENT, SDL_ENABLE);
@@ -2680,7 +2683,7 @@ void D3D11VideoRenderer::Impl::close() {
         SDL_DestroyWindow(window_);
         window_ = nullptr;
     }
-    SDL_Quit();
+    sdl_guard_ = {};
 }
 
 void D3D11VideoRenderer::Impl::clearSubtitleBitmapCache() {

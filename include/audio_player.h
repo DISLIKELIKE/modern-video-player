@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "platform/sdl_subsystem.h"
+
 namespace vp {
 
 struct AudioInitReport {
@@ -65,6 +67,7 @@ private:
 
     static void audioCallback(void* userdata, uint8_t* stream, int len);
 
+    platform::SdlSubsystemGuard sdl_audio_guard_;
     SDL_AudioDeviceID audio_device_{0};
     SDL_AudioSpec audio_spec_{};
 

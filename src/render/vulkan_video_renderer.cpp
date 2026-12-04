@@ -46,6 +46,7 @@ extern "C" {
 
 #include "logger.h"
 #include "platform/env.h"
+#include "platform/sdl_subsystem.h"
 
 namespace vp::render {
 
@@ -222,31 +223,6 @@ std::string sdlErrorText(const char* prefix) {
     message += ": ";
     message += (sdl_error && sdl_error[0] != '\0') ? sdl_error : "unknown";
     return message;
-}
-
-bool ensureSdlSubsystems(Uint32 requested_flags, Uint32& owned_flags) {
-    owned_flags = 0;
-    const Uint32 current_flags = SDL_WasInit(requested_flags);
-    const Uint32 missing_flags = requested_flags & ~current_flags;
-    if (missing_flags == 0) {
-        return true;
-    }
-
-    const int init_result =
-        SDL_WasInit(0) == 0 ? SDL_Init(missing_flags) : SDL_InitSubSystem(missing_flags);
-    if (init_result != 0) {
-        return false;
-    }
-
-    owned_flags = missing_flags;
-    return true;
-}
-
-void releaseSdlSubsystems(Uint32& owned_flags) {
-    if (owned_flags != 0) {
-        SDL_QuitSubSystem(owned_flags);
-        owned_flags = 0;
-    }
 }
 
 struct QueueFamilyIndices {
@@ -457,7 +433,7 @@ std::string physicalDeviceName(VkPhysicalDevice physical_device) {
 }  // namespace
 
 struct VulkanVideoRenderer::VulkanState {
-    Uint32 owned_sdl_subsystems{0};
+    platform::SdlSubsystemGuard sdl_guard;
     SDL_Window* window{nullptr};
     uint32_t window_id{0};
     bool should_quit{false};
@@ -1121,12 +1097,11 @@ VulkanVideoRenderer::~VulkanVideoRenderer() {
 bool VulkanVideoRenderer::init(const VideoRendererConfig& config) {
     close();
 
-    Uint32 owned_subsystems = 0;
-    if (!ensureSdlSubsystems(kRequestedSdlSubsystems, owned_subsystems)) {
-        LOG_ERROR("Vulkan renderer init failed: " << sdlErrorText("SDL init failed"));
+    state_->sdl_guard = platform::SdlSubsystemGuard(kRequestedSdlSubsystems);
+    if (!state_->sdl_guard.ok()) {
+        LOG_ERROR("Vulkan renderer init failed: SDL init failed: " << state_->sdl_guard.lastError());
         return false;
     }
-    state_->owned_sdl_subsystems = owned_subsystems;
 
     const int window_width = std::max(kMinWindowWidth, config.width > 0 ? config.width : kDefaultWindowWidth);
     const int window_height = std::max(kMinWindowHeight, config.height > 0 ? config.height : kDefaultWindowHeight);
@@ -1355,7 +1330,7 @@ void VulkanVideoRenderer::close() {
         state_->window_id = 0;
     }
 
-    releaseSdlSubsystems(state_->owned_sdl_subsystems);
+    state_->sdl_guard = {};
 
     {
         std::lock_guard<std::mutex> lock(state_->request_mutex);

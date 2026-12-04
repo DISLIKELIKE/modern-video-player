@@ -415,6 +415,7 @@ set(MVP_PLAYER_SOURCES
     src/platform/platform_capabilities.cpp
     src/platform/hw_device_factory.cpp
     src/platform/scoped_env_override.cpp
+    src/platform/sdl_subsystem.cpp
     src/render/renderer_factory.cpp
     src/render/output_color_profile.cpp
     src/audio/audio_equalizer.cpp

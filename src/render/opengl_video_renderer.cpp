@@ -70,6 +70,7 @@ extern "C" {
 
 #include "logger.h"
 #include "platform/env.h"
+#include "platform/sdl_subsystem.h"
 #include "render/output_color_profile.h"
 #include "render/d3d11_video_renderer.h"
 #include "subtitle/subtitle_font_registry.h"
@@ -2777,23 +2778,10 @@ OpenGLDiagnosticsSnapshot probeOpenGLDiagnosticsWithTemporaryContext(OpenGLNativ
     probe.d3d11 = probeD3D11DiagnosticsIfAvailable();
     OpenGLOutputDisplayDiagnosticsSnapshot output_display_snapshot;
 
-    const Uint32 sdl_state = SDL_WasInit(0);
-    const bool video_initialized_before = (SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) != 0;
-    bool started_sdl = false;
-    bool started_video_subsystem = false;
-    if (!video_initialized_before) {
-        if (sdl_state == 0) {
-            if (SDL_Init(SDL_INIT_VIDEO) != 0) {
-                probe.create_context_error = std::string("SDL_Init(SDL_INIT_VIDEO) failed: ") + SDL_GetError();
-                return buildOpenGLDiagnosticsSnapshot(probe, override_mode);
-            }
-            started_sdl = true;
-        } else if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
-            probe.create_context_error = std::string("SDL_InitSubSystem(SDL_INIT_VIDEO) failed: ") + SDL_GetError();
-            return buildOpenGLDiagnosticsSnapshot(probe, override_mode);
-        } else {
-            started_video_subsystem = true;
-        }
+    platform::SdlSubsystemGuard probe_guard(SDL_INIT_VIDEO);
+    if (!probe_guard.ok()) {
+        probe.create_context_error = std::string("SDL_InitSubSystem(SDL_INIT_VIDEO) failed: ") + probe_guard.lastError();
+        return buildOpenGLDiagnosticsSnapshot(probe, override_mode);
     }
 
     SDL_Window* probe_window = nullptr;
@@ -2845,11 +2833,6 @@ OpenGLDiagnosticsSnapshot probeOpenGLDiagnosticsWithTemporaryContext(OpenGLNativ
     }
     if (probe_window) {
         SDL_DestroyWindow(probe_window);
-    }
-    if (started_video_subsystem) {
-        SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    } else if (started_sdl) {
-        SDL_Quit();
     }
 
     return snapshot;
@@ -3551,6 +3534,7 @@ private:
 #endif
 
     std::string title_;
+    platform::SdlSubsystemGuard sdl_guard_;
     SDL_Window* window_{nullptr};
     void* gl_context_{nullptr};
     std::atomic<int> width_{0};
@@ -3745,8 +3729,9 @@ bool OpenGLVideoRenderer::Impl::init(const VideoRendererConfig& config) {
         LOG_WARNING("OpenGL renderer init force-failed by MVP_OPENGL_FORCE_INIT_FAIL");
         return false;
     }
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
-        LOG_ERROR("SDL init failed for OpenGL renderer: " << SDL_GetError());
+    sdl_guard_ = platform::SdlSubsystemGuard(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
+    if (!sdl_guard_.ok()) {
+        LOG_ERROR("SDL init failed for OpenGL renderer: " << sdl_guard_.lastError());
         return false;
     }
 
@@ -3767,7 +3752,7 @@ bool OpenGLVideoRenderer::Impl::init(const VideoRendererConfig& config) {
                                SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!window_) {
         LOG_ERROR("SDL window creation failed for OpenGL renderer: " << SDL_GetError());
-        SDL_Quit();
+        sdl_guard_ = {};
         return false;
     }
     SDL_EventState(SDL_SYSWMEVENT, SDL_ENABLE);
@@ -3941,7 +3926,7 @@ void OpenGLVideoRenderer::Impl::close() {
     native_override_mode_ = OpenGLNativeInteropOverride::Auto;
     resetSubtitleTextResources();
 #endif
-    SDL_Quit();
+    sdl_guard_ = {};
 }
 
 void OpenGLVideoRenderer::Impl::renderFrame(const core::VideoFrame& frame) {
