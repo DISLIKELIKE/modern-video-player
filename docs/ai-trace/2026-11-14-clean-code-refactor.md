@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T26 新增 include/render/native_device_view.h 声明与设备借用视图设计说明（未改调用点） | 按计划（交付后停止） | 头文件 /W4 /WX 独立编译通过；设计为文档审查 |
 | 2026-12-04 | T25 VideoPlayer 接入控制邮箱：submit* 异步接口、pumpEvents 线程执行、轮询回执；新增 CTest player_async_control | 用户审核通过接入方案 | 构建 0 警告；CTest 11/11；回归一致；17 样本 PASS |
 | 2026-12-04 | T25 修订：Close 在队列满时使用 1 个保留位；新增 2 个用例；提交 VideoPlayer 接入方案待审 | 用户确认 3 项 | 构建 0 警告；CTest 10/10；邮箱测试重复 50 次通过 |
 | 2026-12-04 | T25 新增独立 ControlMailbox 原型与 CTest core_control_mailbox（未接入播放流程） | 按计划（交付后停止） | 构建 0 警告；CTest 10/10；邮箱测试重复 50 次通过；回归一致 |
@@ -796,6 +797,57 @@
   - 回归 `logs/after-T25c-Debug.txt`/`-Release.txt` 均 `SIGNATURE IDENTICAL`；17 样本 `run_all_checks.ps1` 退出 0，17/17 PASS。
   - Release `--frame-step-check`、`--screenshot-check`、`--seek-burst-serial-check ... 6` 退出 0 且 PASS（`logs/t25c-accept-*.txt`）。`--playlist-flow-check` 以 3 项调用退出 2 为参数不足（需 ≥5 项，旧版同样退出 2），5 项版本由 CTest `player_playlist_flow` 覆盖并通过。
 - 结论：通过。应用主循环未使用异步 API，现有播放行为不变。
+
+## T26 硬解设备借用视图设计（2026-12-04）
+
+任务级别：标准任务（只交声明与设计，不改调用点）。依据计划文档第 4 章 T26；未修改 `PlayerCore`/`VideoPlayer`/`IVideoRenderer` 任何声明。**交付后停止，等待用户确认接入。**
+
+- 前置查阅（编辑器读文件通道，`C:/Users/PVT01/Desktop/ai-agents/ai守则/Architecture-Design/`）：`90-AI检索入口.md`、`10-架构设计与模式使用规则.md`（第 1–4 节、决策记录模板）、`20-按变化场景选择模式.md`（“外部接口存在差异：适配器”）、`30-反模式与审查清单.md`（“SDK 类型和厂商分支遍布核心”“接口一致但返回含义不同”、必答四项）。C++ 借用规则沿用 T22 已读 `CppQt_KnowledgeBase/10-所有权与生命周期/借用悬挂的三道防线.md`。
+- 交付：`include/render/native_device_view.h`（按计划原文：`NativeDeviceKind { None, D3D11 }`、`NativeDeviceView { kind, handle }`，handle 注释写明借用期限）。当前无任何文件包含它。
+
+### 代码事实（修改前）
+
+| 位置 | 事实 |
+| --- | --- |
+| `include/render/video_renderer.h` `IVideoRenderer::nativeDeviceHandle()` | 虚函数，默认返回 `nullptr`，返回类型 `void*`，不携带设备类型 |
+| `src/render/d3d11_video_renderer.cpp` `Impl::nativeDeviceHandle()` | 返回 `device_.Get()`（呈现用 `ID3D11Device`）；`Impl::close()` 中 `device_.Reset()` |
+| `src/render/opengl_video_renderer.cpp` `Impl::nativeDeviceHandle()` | Windows 返回 `native_d3d_device_.Get()`，其余平台 `nullptr`。该设备由 `initializeNativeInterop()`（`init` 末尾调用）中的 `createNativeD3DDevice()` 单独创建，用于 `WGL_NV_DX_interop`；诊断不允许或 WGL 入口缺失时不创建，返回 `nullptr`；`destroyGlResources()` → `destroyNativeInterop()` 时 `Reset` |
+| 其他渲染器（Software SDL、Vulkan、DisplayCopy） | 未覆盖，返回默认 `nullptr` |
+| `src/core/player_core.cpp` `tryConfigureHardwareDecode()` | **唯一调用点**：仅 `backend == D3D11VA` 时取 `video_renderer_->nativeDeviceHandle()`，放入 `HardwareDeviceCreateRequest::native_device_handle` |
+| `src/platform/hw_device_factory.cpp` `createHardwareDeviceContext()` | Windows 且 D3D11VA 且句柄非空时 `static_cast<ID3D11Device*>`、`AddRef()` 后写入 `AVD3D11VADeviceContext::device`，detail=`shared-renderer-device`；否则 `av_hwdevice_ctx_create` 自建设备，detail=`ffmpeg-managed-device`。**不校验句柄实际类型** |
+| 调用顺序 | `PlayerCore::open()`：渲染器 `init` 成功 → 音频 → `initDecoders()` → `tryConfigureHardwareDecode()`；关闭：`applySessionReleaseSideEffects()` 先 `video_renderer_->close()`，再 `releaseDecoders()`，再 `video_renderer_.reset()` |
+| 设备丢失 | `src/` 中无 `DXGI_ERROR_DEVICE_REMOVED`/`GetDeviceRemovedReason` 处理；仅 `display.cpp` 对 SDL 渲染器处理 `SDL_RENDER_DEVICE_RESET` |
+
+### 设计说明（回答计划四问）
+
+1. **调用点如何改为 `nativeDeviceView()`**：`IVideoRenderer` 新增 `virtual NativeDeviceView nativeDeviceView() const { return {}; }`；D3D11 渲染器返回 `{D3D11, device_.Get()}`，OpenGL 渲染器在 interop 设备存在时返回 `{D3D11, native_d3d_device_.Get()}`，否则 `{}`。`tryConfigureHardwareDecode()` 改为取 view，并把整个 view（而非 `void*`）放进 `HardwareDeviceCreateRequest`（字段 `native_device_handle` 改为 `render::NativeDeviceView native_device`）。删除 `nativeDeviceHandle()`，不保留双接口（AGENTS 第 6 节第 3–5 条）。依赖方向：`platform/hw_device_factory.h` 需包含 `render/native_device_view.h`——该头只含枚举与 POD，无 render 实现依赖，不形成环；若希望 platform 不依赖 render 命名空间，可把头放到 `platform/`，此项列为待确认。
+2. **`HwDeviceFactory` 按 `kind` 校验**：`backend == D3D11VA` 时：`kind == D3D11 && handle` → 共享设备（现路径）；`kind == None` → 自建设备（现路径，detail 增加 `no-renderer-device`）；`kind` 为其他值 → 不 cast，返回 false，detail=`native-device-kind-mismatch`，由调用方回退软解并写 Warning。非 D3D11VA 后端忽略 view。这样 `static_cast` 前有类型证据，消除“`void*` 被当成错误类型”的风险。
+3. **OpenGL 渲染器返回什么、是否与 D3D11VA 共享**：返回自建的 interop 用 `ID3D11Device`（非 GL 上下文本身）。interop 可用时该设备经 `AddRef` 与 D3D11VA 共享，解码输出的 `AV_PIX_FMT_D3D11` 纹理在同一设备上由 `WGL_NV_DX_interop` 转给 GL；interop 不可用时返回空，D3D11VA 走 FFmpeg 自建设备，帧经拷回走软件上传路径。新设计保持此行为，只是把“空/非空”显式化为 `kind`。
+4. **设备丢失与关闭顺序**：
+   - 生命周期：`HwDeviceFactory` 对共享设备 `AddRef`，FFmpeg 设备上下文持有独立引用，故渲染器 `close()` 先 `Reset` 自身引用不会使解码器持有的 COM 对象悬空；真正释放发生在 `releaseDecoders()` 释放 `video_hw_device_ctx_`/codec 上下文之后。现顺序（渲染器 close → 解码器释放）在引用计数上安全，但在语义上解码器可能在渲染器已关闭后仍向该设备提交工作——当前三条释放路径均先停线程：`close()` 先 `stop()` 再 `applySessionReleaseSideEffects`；延迟失败路径先 `applyStopCompletionSideEffects`（`stopDemuxThread`、`scheduler_.stop`、`stopAudioConsumer`）再释放；`open()` 失败路径中解码线程尚未启动。接入时需再次复核。
+   - 借用期限：view 只在 `tryConfigureHardwareDecode()` 调用期间使用，不保存；长期持有依靠 `AddRef` 的所有权转移而非 view 本身，符合“借用指针不得逃逸作用域”。
+   - 设备丢失：当前代码无处理，本设计不新增。建议后续任务：渲染器在 `Present`/`Draw` 返回 `DXGI_ERROR_DEVICE_REMOVED/RESET` 时置会话失败并记录 `GetDeviceRemovedReason`，由 PlayerCore 走现有 fail-session 路径整体重建（渲染器与解码器同时重建，因共享设备不可单独恢复）。列为“不在本任务范围”。
+
+### 方案比较与选择
+
+- 直接实现（保持 `void*`，在注释里约定类型）：零成本，但无法在 factory 校验，新增 Vulkan/D3D12 设备时错误 cast 不可见。
+- 类型化视图（本方案）：多一个枚举与 POD，`HwDeviceFactory` 可做失败可见的校验；属“外部接口存在差异：适配器”场景的轻量做法，不引入新类层次。
+- 强类型重载（`ID3D11Device*` 直接出现在接口）：会让 `IVideoRenderer` 公共头依赖 `d3d11.h`，违反“SDK 类型遍布核心”审查项，不采用。
+- 结论：采用类型化视图；不引入设计模式类，只是带标签的借用值。
+
+### 必答四项（文档审查层次）
+
+| 检查项 | 状态 | 证据或理由 | 遗留风险 |
+| --- | --- | --- | --- |
+| 扩展局部性 | 通过（文档审查） | 新增 Vulkan 设备共享只需：枚举加值、对应渲染器返回 view、factory 加分支 | 未实施 |
+| 测试隔离 | 未验证 | 接入后可为 factory 增加 `kind` 不匹配的单元测试（不需真实设备） | 共享成功路径仍需真实 D3D11 |
+| 契约一致性 | 未验证 | `{}` 表示“无可共享设备”，两渲染器语义一致 | 接入时需对照现有 4 种渲染器回归 |
+| 故障定位 | 通过（文档审查） | 新 detail `native-device-kind-mismatch`/`no-renderer-device` 进入现有 Warning/Info 日志 | — |
+
+- 验证：`cl /std:c++17 /W4 /WX /utf-8` 单独编译仅包含该头的临时源文件并运行，退出 0（`tmp/t26/check.cpp`）；未改任何构建文件或调用点，故未重跑全量构建与回归。
+- 加密处理：头文件经 `tmp/t26/native_device_view.h.txt`（无 BOM、LF，与 `include/render/` 一致）Move-Item 落位，文件头非 `%TSD-Header-###%`。
+- 待确认项：① 是否按上述设计接入（删除 `nativeDeviceHandle()`、改 `HardwareDeviceCreateRequest` 字段）；② 头文件留在 `render/` 还是移到 `platform/`；③ 设备丢失处理是否另立任务。
+- 结论：设计交付；接入待用户确认。
 
 ## 解密与提交记录（2026-12-02）
 
