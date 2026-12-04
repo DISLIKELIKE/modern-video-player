@@ -204,6 +204,7 @@ if(WIN32)
                 FFMPEG::avutil
                 FFMPEG::swscale
                 FFMPEG::swresample
+                FFMPEG::avfilter
             )
         endif()
     endif()
@@ -217,6 +218,7 @@ if(WIN32)
                 unofficial::ffmpeg::avutil
                 unofficial::ffmpeg::swscale
                 unofficial::ffmpeg::swresample
+                unofficial::ffmpeg::avfilter
             )
             set(FFMPEG_FOUND TRUE)
         endif()
@@ -233,14 +235,16 @@ if(WIN32)
             find_library(AVUTIL_LIBRARY avutil PATHS ${FFMPEG_PATH}/lib NO_DEFAULT_PATH)
             find_library(SWSCALE_LIBRARY swscale PATHS ${FFMPEG_PATH}/lib NO_DEFAULT_PATH)
             find_library(SWRESAMPLE_LIBRARY swresample PATHS ${FFMPEG_PATH}/lib NO_DEFAULT_PATH)
+            find_library(AVFILTER_LIBRARY avfilter PATHS ${FFMPEG_PATH}/lib NO_DEFAULT_PATH)
 
-            if(AVFORMAT_LIBRARY AND AVCODEC_LIBRARY AND AVUTIL_LIBRARY AND SWSCALE_LIBRARY AND SWRESAMPLE_LIBRARY)
+            if(AVFORMAT_LIBRARY AND AVCODEC_LIBRARY AND AVUTIL_LIBRARY AND SWSCALE_LIBRARY AND SWRESAMPLE_LIBRARY AND AVFILTER_LIBRARY)
                 set(FFMPEG_LIBRARIES
                     ${AVFORMAT_LIBRARY}
                     ${AVCODEC_LIBRARY}
                     ${AVUTIL_LIBRARY}
                     ${SWSCALE_LIBRARY}
                     ${SWRESAMPLE_LIBRARY}
+                    ${AVFILTER_LIBRARY}
                 )
                 set(FFMPEG_FOUND TRUE)
                 set(FFMPEG_EXTERNAL_DIR ${FFMPEG_PATH})
@@ -345,6 +349,7 @@ else()
         libavutil
         libswscale
         libswresample
+        libavfilter
     )
     if(UNIX AND NOT APPLE)
         pkg_check_modules(LIBASS REQUIRED libass)
@@ -379,6 +384,7 @@ else()
         ${FFMPEG_LIBAVUTIL_LIBRARIES}
         ${FFMPEG_LIBSWSCALE_LIBRARIES}
         ${FFMPEG_LIBSWRESAMPLE_LIBRARIES}
+        ${FFMPEG_LIBAVFILTER_LIBRARIES}
     )
 endif()
 
@@ -405,6 +411,7 @@ set(MVP_PLAYER_SOURCES
     src/audio_player.cpp
     src/logger.cpp
     src/core/frame.cpp
+    src/core/audio_tempo.cpp
     src/core/clock.cpp
     src/core/worker_thread.cpp
     src/core/scheduler.cpp

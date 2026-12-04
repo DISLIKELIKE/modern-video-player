@@ -77,6 +77,8 @@ extern "C" {
 
 #include "audio_player.h"
 
+#include "core/audio_tempo.h"
+
 #include "decoder/decoder_factory.h"
 
 #include "filters/builtin_filters.h"
@@ -6611,6 +6613,11 @@ void PlayerCore::startAudioConsumer() {
 
     audio_consumer_worker_.start([this] {
 
+        // Lives on this thread only; reset whenever the timeline serial changes (seek/flush).
+        AudioTempo tempo;
+        TimelineSerial tempo_serial = kInvalidTimelineSerial;
+        std::vector<uint8_t> stretched;
+
         while (!audio_consumer_worker_.stopRequested()) {
 
             AudioFrame frame;
@@ -6691,11 +6698,37 @@ void PlayerCore::startAudioConsumer() {
 
             const double audio_delay = audio_delay_seconds_.load();
 
-            const double delayed_pts = std::max(0.0, frame.pts + audio_delay);
+            const double speed = speed_.load();
+
+            if (frame.serial != tempo_serial) {
+                tempo.reset();
+                tempo_serial = frame.serial;
+            }
+
+            double media_pts = frame.pts;
+
+            double media_rate = 1.0;
+
+            if (std::abs(speed - 1.0) > 1e-6) {
+                double stretched_pts = frame.pts;
+                if (tempo.process(frame, toAvSampleFormat(audio_player_->outputFormat()), speed, stretched, stretched_pts)) {
+                    if (stretched.empty()) {
+                        continue;
+                    }
+                    frame.samples.swap(stretched);
+                    media_pts = stretched_pts;
+                    media_rate = speed;
+                }
+            } else if (tempo.active()) {
+                tempo.reset();
+                LOG_INFO("[音频变速][恢复原速] 已释放滤镜；倍速=1.0");
+            }
+
+            const double delayed_pts = std::max(0.0, media_pts + audio_delay);
 
             audio_output_serial_.store(frame.serial);
 
-            audio_player_->play(frame.samples, delayed_pts);
+            audio_player_->play(frame.samples, delayed_pts, media_rate);
 
             counters_.audio_submitted_frames.fetch_add(1);
 

@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | 倍速经 atempo 实际生效（音频变速、音频时钟按媒体速率推进） | 用户反馈倍速不生效，选择方案 A | 构建通过；CTest 8/8；回归一致；0.5/1.0/1.5/2.0 推进比与设定一致；听感待用户验证 |
 | 2026-12-04 | T18 PlayerCore 37 个诊断计数器收拢为 RuntimeCounters | 按计划 | Debug/Release 构建通过；CTest 8/8；回归一致；3 项检查报告键与 [diag:] 键序列与旧版一致 |
 | 2026-12-04 | 中文路径拖放/打开修复；单文件展开为同目录播放列表；首末项 PageUp/PageDown 停留 | 用户反馈（T17 人工验证时发现） | Debug/Release 构建通过；CTest 8/8；回归一致；端到端按键驱动通过 |
 | 2026-12-03 | T17 VideoPlayer 去除重复状态、core_player_ 改 const；PlayerCore::open() 重新应用音量/倍速 | 按计划（用户确认行为变化与计划修正） | Debug/Release 构建通过；CTest 7/7；回归一致；专项对照一致；临时探针 PASS；人工项待用户验证 |
@@ -557,6 +558,33 @@
   `--close-reopen-serial-check`（26 键）退出码、报告键集合一致，输出中 `[diag:` 行的键名序列一致。
 - 并发：计数器仍为各自独立的 atomic，读写方式与内存序未变，未引入锁。
 - 结论：通过。
+
+## 倍速播放实际生效（2026-12-04）
+
+任务级别：标准任务（改变运行行为，新增依赖链接）。用户选择方案 A：音频经 FFmpeg atempo 变速（保持音调）。
+
+- 根因（代码证据）：有音轨时主时钟取自音频设备实际播放进度（`AudioPlayer::audioCallback` 写 `playback_pts_`，音频消费线程
+  `clock_.setAudioClock`）；`Clock::setSpeed` 只影响 System 时钟源；音频始终按 1.0x 送入设备，故画面随音频 1.0x 推进。
+  T17 临时探针实测：设 1.5x 时每 2s 媒体推进 2.01/2.03s。
+- 修改：
+  1. 新增 `include/core/audio_tempo.h`、`src/core/audio_tempo.cpp`（加入 `MVP_PLAYER_SOURCES`）：`abuffer → atempo → aformat → abuffersink`
+     滤镜图，输入输出均为设备输出格式（交错 PCM）；按输出样本数换算媒体 pts（`base_pts + 输出样本/采样率 × 倍速`）；
+     建立失败记 `[音频变速][建立滤镜] 结果=失败…处理=按原速输出音频`（Warning，同一倍速只报一次），成功记 Info。
+  2. `PlayerCore::startAudioConsumer`：线程内持有 `AudioTempo`；倍速≠1.0 时变速后提交，并以 `media_rate=倍速` 提交给
+     `AudioPlayer`；时间线 serial 变化（seek/flush）时重置滤镜；回到 1.0 时释放滤镜并记 `[音频变速][恢复原速]`。
+  3. `AudioPlayer::play` 新增 `media_rate` 参数（默认 1.0），回调中播放 pts 按 `偏移/字节率 × media_rate` 推进，使音频主时钟按媒体时间前进。
+  4. `CMakeLists.txt`：三条 FFmpeg 查找路径均加入 avfilter（`external/ffmpeg/lib/avfilter.lib` 已存在，`avfilter-11.dll` 已由既有 GLOB 部署）。
+- 并发：`AudioTempo` 只在音频消费线程创建和使用，不跨线程共享；`speed_` 为 atomic 读取。
+- 加密处理：新文件以 `.txt` 写入后改名落位；现有文件在 `tmp/edit-speed/*.txt` 编辑后 Move-Item；均校验非 `%TSD-Header-###%`。
+  过程中发现：在 `tmp/` 下直接新建 `.cpp`（编辑器写入）会被封装或写成 0 字节，已改为 txt 改名方式，未影响仓库文件。
+- 验证：
+  - 重新配置 CMake 退出码 0；Debug/Release 构建 0 错误、无新增警告；CTest 两配置 8/8；回归 `logs/after-speed-Debug.txt`/`-Release.txt` 一致。
+  - 测速探针（`tmp/t17-probe/speed.cpp`，链接 Release `mvp_core`，3 秒窗口）：1.0x 推进比 1.02、0.5x 0.50、1.5x 1.53、2.0x 2.03；
+    四档 `late_drops=0`，渲染帧数随倍速成比例（96/49/144/192）。
+  - `--delay-adjust-check`、`--seek-burst-serial-check`、`--performance-log-check` 均 PASS/0。
+- 未覆盖 / 待用户验证（人工）：变速后的听感（音调保持、无爆音）；播放中按快捷键调倍速、暂停恢复、seek 后的连续性。
+- 已知限制：atempo 存在少量缓冲延迟，换算 pts 时未扣除，可能带来数十毫秒级的固定偏移（未测量，待验证）。
+- 结论：自动验证通过；听感待用户确认。
 
 ## 解密与提交记录（2026-12-02）
 

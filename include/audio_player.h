@@ -34,7 +34,8 @@ public:
     AudioInitReport init(int sample_rate, int channels);
     void close();
 
-    void play(const std::vector<uint8_t>& data, double pts = -1.0);
+    // media_rate: media seconds covered per second of output (tempo-stretched audio > 1).
+    void play(const std::vector<uint8_t>& data, double pts = -1.0, double media_rate = 1.0);
     void pause();
     void resume();
     void stop();
@@ -59,6 +60,7 @@ private:
         std::vector<uint8_t> data;
         size_t offset{0};
         double pts{-1.0};
+        double media_rate{1.0};
     };
 
     static void audioCallback(void* userdata, uint8_t* stream, int len);

@@ -250,7 +250,7 @@ void AudioPlayer::close() {
     channels_ = 0;
 }
 
-void AudioPlayer::play(const std::vector<uint8_t>& data, double pts) {
+void AudioPlayer::play(const std::vector<uint8_t>& data, double pts, double media_rate) {
     if (!initialized_ || data.empty()) {
         return;
     }
@@ -258,6 +258,7 @@ void AudioPlayer::play(const std::vector<uint8_t>& data, double pts) {
     AudioChunk chunk;
     chunk.data = data;
     chunk.offset = 0;
+    chunk.media_rate = media_rate > 0.0 ? media_rate : 1.0;
 
     {
         std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -376,7 +377,8 @@ void AudioPlayer::audioCallback(void* userdata, uint8_t* stream, int len) {
                                         static_cast<double>(player->audio_spec_.channels) *
                                         static_cast<double>(std::max(1, player->outputBytesPerSample()));
         if (chunk.pts >= 0.0 && bytes_per_second > 0.0) {
-            player->playback_pts_.store(chunk.pts + static_cast<double>(chunk.offset) / bytes_per_second);
+            player->playback_pts_.store(chunk.pts +
+                                        static_cast<double>(chunk.offset) / bytes_per_second * chunk.media_rate);
         }
 
         stream += copy_len;
