@@ -2,11 +2,36 @@
 
 #include <algorithm>
 #include <cctype>
+#include <initializer_list>
 #include <unordered_set>
 
 namespace vp::decoder {
 
 namespace {
+
+struct DecoderBackendDescriptor {
+    DecoderBackend backend;
+    const char* name;
+    std::initializer_list<const char*> codecs;
+};
+
+const DecoderBackendDescriptor kDecoderDescriptors[] = {
+    {DecoderBackend::Software, "Software", {"h264", "hevc", "vp9", "av1", "aac", "mp3", "opus"}},
+    {DecoderBackend::CUDA, "CUDA", {}},
+    {DecoderBackend::D3D11VA, "D3D11VA", {"h264", "hevc", "vp9", "av1"}},
+    {DecoderBackend::DXVA2, "DXVA2", {"h264", "hevc", "vp9"}},
+    {DecoderBackend::VAAPI, "VAAPI", {"h264", "hevc", "vp9", "av1"}},
+    {DecoderBackend::VideoToolbox, "VideoToolbox", {"h264", "hevc", "vp9"}},
+};
+
+const DecoderBackendDescriptor* findDescriptor(DecoderBackend backend) {
+    for (const DecoderBackendDescriptor& descriptor : kDecoderDescriptors) {
+        if (descriptor.backend == backend) {
+            return &descriptor;
+        }
+    }
+    return nullptr;
+}
 
 std::string toLowerAscii(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
@@ -47,26 +72,8 @@ std::vector<DecoderCapability> DecoderFactory::probeCapabilities(const platform:
         capability.hardware_accelerated = support.hardware_accelerated;
         capability.priority = support.default_priority;
 
-        switch (support.backend) {
-        case DecoderBackend::D3D11VA:
-            capability.supported_codecs = {"h264", "hevc", "vp9", "av1"};
-            break;
-        case DecoderBackend::DXVA2:
-            capability.supported_codecs = {"h264", "hevc", "vp9"};
-            break;
-        case DecoderBackend::VAAPI:
-            capability.supported_codecs = {"h264", "hevc", "vp9", "av1"};
-            break;
-        case DecoderBackend::VideoToolbox:
-            capability.supported_codecs = {"h264", "hevc", "vp9"};
-            break;
-        case DecoderBackend::Software:
-            capability.supported_codecs = {"h264", "hevc", "vp9", "av1", "aac", "mp3", "opus"};
-            break;
-        case DecoderBackend::CUDA:
-        default:
-            capability.supported_codecs.clear();
-            break;
+        if (const DecoderBackendDescriptor* descriptor = findDescriptor(support.backend)) {
+            capability.supported_codecs.assign(descriptor->codecs.begin(), descriptor->codecs.end());
         }
 
         result.push_back(std::move(capability));
@@ -127,22 +134,8 @@ DecoderBackend DecoderFactory::selectBestBackend(const DecoderSelectionContext& 
 }
 
 const char* DecoderFactory::backendName(DecoderBackend backend) {
-    switch (backend) {
-    case DecoderBackend::Software:
-        return "Software";
-    case DecoderBackend::CUDA:
-        return "CUDA";
-    case DecoderBackend::D3D11VA:
-        return "D3D11VA";
-    case DecoderBackend::DXVA2:
-        return "DXVA2";
-    case DecoderBackend::VAAPI:
-        return "VAAPI";
-    case DecoderBackend::VideoToolbox:
-        return "VideoToolbox";
-    default:
-        return "Unknown";
-    }
+    const DecoderBackendDescriptor* descriptor = findDescriptor(backend);
+    return descriptor ? descriptor->name : "Unknown";
 }
 
 }  // namespace vp::decoder

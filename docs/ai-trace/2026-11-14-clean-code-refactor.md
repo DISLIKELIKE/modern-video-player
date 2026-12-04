@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T20 解码器工厂改为描述表；新增 CTest core_decoder_order | 按计划 | 测试先在旧代码上通过；构建 0 警告；CTest 9/9；回归一致；解码器输出与旧版一致 |
 | 2026-12-04 | T24 剩余：CMP0144、C4244 饱和转换、/W4 与外部路径改为目标级 | 按计划 | 全量重建 0 警告；build.bat 两模式通过；CTest 8/8；回归一致；目标设置与改前一致 |
 | 2026-12-04 | T19 RendererDiagnostics 分组为 display_copy/opengl/d3d11；DiagnosticsSnapshot 改为单个 renderer 成员 | 按计划 | 构建通过；CTest 8/8；回归一致；4 项检查键与稳定值与旧版一致；工具脚本引用键不受影响 |
 | 2026-12-04 | 倍速经 atempo 实际生效（音频变速、音频时钟按媒体速率推进） | 用户反馈倍速不生效，选择方案 A | 构建通过；CTest 8/8；回归一致；0.5/1.0/1.5/2.0 推进比与设定一致；听感待用户验证 |
@@ -636,6 +637,20 @@
   `build.bat Debug` 退出码 0、0 警告；`build.bat Debug playlist` 成功且 `build-playlist-sdk/cmake/playlist/mvp_playlist.vcxproj`
   中 `ffmpeg/SDL2/quill` 0 处；CTest 两配置 8/8；回归 `logs/after-T24b-Debug.txt`/`-Release.txt` 一致。
 - 未验证：Linux（`pkg_check_modules` 分支未改动，其 `PLATFORM_EXTRA_*` 仍经 `mvp_core` 传递）。
+- 结论：通过。
+
+## T20 解码器工厂描述表（2026-12-04）
+
+任务级别：标准任务（行为不变重构，新增单元测试）。依据计划文档 T20 节。
+
+- 修改前：`src/decoder/decoder_factory.cpp` 中 `probeCapabilities` 以 `switch (support.backend)` 填写各后端支持的编码，`backendName` 以另一个 `switch` 返回名称，两处各自维护后端清单。
+- 先记录行为：新增 `tests/decoder_factory_tests.cpp`（CTest `core_decoder_order`，6 组断言），在**未修改**的工厂代码上编译运行，退出码 0，确认测试期望即现有行为：
+  - Windows 能力 D3D11VA(硬解,100)+Software(10)：`h264` 偏好硬解 → `{D3D11VA, Software}`；不偏好 → `{Software}`；
+  - `mpeg2video`（不在任何表中）→ `{Software}`（软件解码强制兜底）；`H264` 与 `h264` 结果相同；
+  - 6 个后端名称与未知值 `Unknown`；6 个后端的编码表（含 CUDA 为空）。
+- 修改：匿名命名空间新增 `DecoderBackendDescriptor{backend, name, codecs}` 与表 `kDecoderDescriptors`（内容与原 switch 逐项相同），`findDescriptor` 查表；`probeCapabilities` 用表填充 `supported_codecs`，`backendName` 查表、未找到返回 `Unknown`；`selectBackendOrder` 未改。
+- 加密处理：源文件、测试与 CMakeLists 均在 `tmp/t20/*.txt` 编辑后 Move-Item 落位，文件头非 `%TSD-Header-###%`。
+- 验证：Debug/Release 构建 0 错误 0 警告；CTest 两配置 9/9（含 `core_decoder_order`）；回归 `logs/after-T20-Debug.txt`/`-Release.txt` 一致；`--windows-backend-check` PASS/0；`--windows-backend-check`、`--capabilities`、`--renderer-fallback-check` 中与解码器相关的输出行，与 `tmp/pre-T10-release` 旧版逐行比对，除日志时间戳与线程号外内容一致。
 - 结论：通过。
 
 ## 解密与提交记录（2026-12-02）
