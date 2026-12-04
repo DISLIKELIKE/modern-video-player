@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T23 Demuxer 新增加锁的 videoCodecName/codecParameters；player_core 中 open/initDecoders 改用新接口 | 按计划 | 构建 0 警告；CTest 9/9；回归一致；17 样本格式回归 PASS 且新旧版解码路径一致 |
 | 2026-12-04 | T21 新增 SdlSubsystemGuard（SDL 引用计数）；渲染器/Display/AudioPlayer 各自持有子系统引用，删除无条件 SDL_Quit | 按计划（守卫语义经用户确认） | 构建 0 警告；CTest 9/9；回归一致；渲染器回退与三种后端关闭重开 PASS |
 | 2026-12-04 | T20 解码器工厂改为描述表；新增 CTest core_decoder_order | 按计划 | 测试先在旧代码上通过；构建 0 警告；CTest 9/9；回归一致；解码器输出与旧版一致 |
 | 2026-12-04 | T24 剩余：CMP0144、C4244 饱和转换、/W4 与外部路径改为目标级 | 按计划 | 全量重建 0 警告；build.bat 两模式通过；CTest 8/8；回归一致；目标设置与改前一致 |
@@ -675,6 +676,26 @@
   - 与 `tmp/pre-T10-release` 旧版对照（退出码与报告键序列）：`--renderer-fallback-check`（依次创建/销毁多个渲染器）PASS/0；`--close-reopen-serial-check` 默认、`MVP_RENDERER_BACKEND=software`、`=opengl` 均 PASS/0；`--opengl-diagnostics`、`--opengl-output-color-check` PASS/0；`--ui-interaction-check` FAIL/2，与基线及旧版一致（既有结果）。
   - `--performance-log-check` 在 D3D11 与 SoftwareSDL 下均 `audio_output_initialized=true`、`audio_init_strategy=sdl-open-ok`。
 - 未验证：Vulkan 渲染器（本机未启用）；Linux。
+- 结论：通过。
+
+## T23 Demuxer 封装 AVFormatContext 访问（2026-12-04）
+
+任务级别：标准任务（行为不变重构）。依据计划文档 T23 节：只做调用点盘点与最小封装，不删除 `getFormatContext()`。
+
+- 调用点盘点（`getFormatContext()`，改前共 6 处）：
+  - `src/core/player_core.cpp` `open()`：取 `fmt_ctx` 仅用于 `probeVideoCodecName(fmt_ctx, info)` → **已替换**为 `demuxer_->videoCodecName()`。
+  - `src/core/player_core.cpp` `initDecoders()`：读取 `fmt_ctx->streams[...]` 的 `codecpar` 与 `time_base` → **已替换**：`codecpar` 改用 `demuxer_->codecParameters(index)`，`time_base` 改用 Demuxer 在 `detectStreams()` 中已从同一流复制的 `MediaInfo::video_time_base/audio_time_base`（核对 `src/demuxer.cpp` 赋值来源一致）。
+  - `src/core/player_core.cpp` `open()` 中 `subtitle::ensureMediaAttachmentFontsRegistered(path, demuxer_->getFormatContext())`：**未替换**——需要整个 `AVFormatContext` 遍历附件流，两个新查询无法覆盖。
+  - `src/diagnostics/software_decode_checks.cpp`（1 处）、`src/diagnostics/subtitle_checks.cpp`（2 处）：**未替换**——计划第 2 步只要求替换 `player_core.cpp`；诊断代码直接遍历流与附件。
+- 修改：
+  1. `include/demuxer.h`/`src/demuxer.cpp`：新增 `std::string videoCodecName() const`（逐字复制原 `probeVideoCodecName` 逻辑）与 `const AVCodecParameters* codecParameters(int stream_index) const`（越界返回 nullptr；头文件一行注释写明仅在 Demuxer 打开期间有效），两者均在 `mutex_` 内读取；`mutex_` 改为 `mutable`。
+  2. `src/core/player_core.cpp`：删除匿名命名空间中的 `probeVideoCodecName`；`open()`、`initDecoders()` 按上表改用新接口；`initDecoders` 中查不到参数时与原“找不到解码器”同样返回 false。
+- 说明：`codecParameters` 返回的指针离开锁后仍被读取，安全前提与原代码相同（`initDecoders` 在 `open()` 中、demux 线程启动前执行，且 Demuxer 在 PlayerCore 打开期间不关闭）；本任务只收拢读取入口，不改变该前提。
+- 加密处理：三个文件在 `tmp/t23/*.txt` 编辑后 Move-Item 落位，文件头非 `%TSD-Header-###%`。
+- 验证：
+  - Debug/Release 构建 0 错误 0 警告；CTest 两配置 9/9；回归 `logs/after-T23-Debug.txt`/`-Release.txt` 一致。
+  - 17 样本格式回归：`tools/run_all_checks.ps1 -ExecutablePath build-vs2022-x64/Release/...` 退出码 0，报告 `logs/T23-format-regression.txt` 17/17 PASS。
+  - 17 个样本逐个以 `--performance-log-check`（1.5 秒播放）新旧版对照：打开、解码后端（D3D11VA 14 个、Software 3 个：mpeg2video 与两个 AV1）、渲染后端、音频初始化、结果全部一致。
 - 结论：通过。
 
 ## 解密与提交记录（2026-12-02）

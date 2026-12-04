@@ -46,6 +46,9 @@ public:
 
     const MediaInfo& getMediaInfo() const { return media_info_; }
     AVFormatContext* getFormatContext() const { return format_ctx_; }
+    std::string videoCodecName() const;
+    // Valid only while this Demuxer stays open; nullptr when the index is out of range.
+    const AVCodecParameters* codecParameters(int stream_index) const;
     bool isEof() const { return eof_reached_; }
     bool isOpen() const { return format_ctx_ != nullptr; }
 
@@ -55,7 +58,7 @@ private:
     AVFormatContext* format_ctx_{nullptr};
     MediaInfo media_info_{};
     std::atomic<bool> eof_reached_{false};
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
 };
 
 }  // namespace vp

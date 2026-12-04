@@ -61,6 +61,32 @@ bool Demuxer::open(const std::string& filename) {
     return true;
 }
 
+std::string Demuxer::videoCodecName() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!format_ctx_ || media_info_.video_stream_idx < 0 ||
+        media_info_.video_stream_idx >= static_cast<int>(format_ctx_->nb_streams)) {
+        return "unknown";
+    }
+    const AVStream* stream = format_ctx_->streams[media_info_.video_stream_idx];
+    if (!stream || !stream->codecpar) {
+        return "unknown";
+    }
+    const char* codec_name = avcodec_get_name(stream->codecpar->codec_id);
+    if (!codec_name || codec_name[0] == '\0') {
+        return "unknown";
+    }
+    return std::string(codec_name);
+}
+
+const AVCodecParameters* Demuxer::codecParameters(int stream_index) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!format_ctx_ || stream_index < 0 || stream_index >= static_cast<int>(format_ctx_->nb_streams)) {
+        return nullptr;
+    }
+    const AVStream* stream = format_ctx_->streams[stream_index];
+    return stream ? stream->codecpar : nullptr;
+}
+
 /// 关闭当前输入并重置媒体信息；后续读包会立即失败。
 void Demuxer::close() {
     std::lock_guard<std::mutex> lock(mutex_);

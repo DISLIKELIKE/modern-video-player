@@ -684,34 +684,6 @@ std::string decoderAvailabilitySetToString(const std::vector<platform::DecoderBa
 
 }
 
-std::string probeVideoCodecName(AVFormatContext* fmt_ctx, const MediaInfo& info) {
-
-    if (!fmt_ctx || info.video_stream_idx < 0 || info.video_stream_idx >= static_cast<int>(fmt_ctx->nb_streams)) {
-
-        return "unknown";
-
-    }
-
-    AVStream* stream = fmt_ctx->streams[info.video_stream_idx];
-
-    if (!stream || !stream->codecpar) {
-
-        return "unknown";
-
-    }
-
-    const char* codec_name = avcodec_get_name(stream->codecpar->codec_id);
-
-    if (!codec_name || codec_name[0] == '\0') {
-
-        return "unknown";
-
-    }
-
-    return std::string(codec_name);
-
-}
-
 
 
 }
@@ -2064,11 +2036,10 @@ bool PlayerCore::open(const std::string& filename) {
     }
 
     const MediaInfo& info = demuxer_->getMediaInfo();
-    AVFormatContext* fmt_ctx = demuxer_->getFormatContext();
     const bool has_video_stream = info.video_stream_idx >= 0;
     const bool has_audio_stream = info.audio_stream_idx >= 0;
 
-    const std::string video_codec_name = probeVideoCodecName(fmt_ctx, info);
+    const std::string video_codec_name = demuxer_->videoCodecName();
     const platform::PlatformCapabilities platform_capabilities = platform::PlatformCapabilitiesProbe::detect();
 
     PlaybackPreferences preferences{};
@@ -4964,17 +4935,15 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
     }
 
-    AVFormatContext* fmt_ctx = demuxer_->getFormatContext();
-
     const MediaInfo& info = demuxer_->getMediaInfo();
 
 
 
     if (info.video_stream_idx >= 0) {
 
-        AVStream* vs = fmt_ctx->streams[info.video_stream_idx];
+        const AVCodecParameters* video_params = demuxer_->codecParameters(info.video_stream_idx);
 
-        const AVCodec* codec = avcodec_find_decoder(vs->codecpar->codec_id);
+        const AVCodec* codec = video_params ? avcodec_find_decoder(video_params->codec_id) : nullptr;
 
         if (!codec) {
 
@@ -4986,7 +4955,7 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
         auto configure_video_codec_ctx = [&](AVCodecContext* ctx, decoder::DecoderBackend backend) -> bool {
 
-            if (!ctx || avcodec_parameters_to_context(ctx, vs->codecpar) < 0) {
+            if (!ctx || avcodec_parameters_to_context(ctx, video_params) < 0) {
 
                 return false;
 
@@ -5026,7 +4995,7 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
             }
 
-            ctx->pkt_timebase = vs->time_base;
+            ctx->pkt_timebase = info.video_time_base;
 
             ctx->flags2 |= AV_CODEC_FLAG2_FAST;
 
@@ -5276,7 +5245,7 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
 
 
-        video_time_base_ = vs->time_base;
+        video_time_base_ = info.video_time_base;
 
     }
     if (info.video_stream_idx < 0) {
@@ -5290,9 +5259,9 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
     if (info.audio_stream_idx >= 0 && enable_audio) {
 
-        AVStream* as = fmt_ctx->streams[info.audio_stream_idx];
+        const AVCodecParameters* audio_params = demuxer_->codecParameters(info.audio_stream_idx);
 
-        const AVCodec* codec = avcodec_find_decoder(as->codecpar->codec_id);
+        const AVCodec* codec = audio_params ? avcodec_find_decoder(audio_params->codec_id) : nullptr;
 
         if (!codec) {
 
@@ -5308,13 +5277,13 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
         }
 
-        if (avcodec_parameters_to_context(audio_codec_ctx_, as->codecpar) < 0) {
+        if (avcodec_parameters_to_context(audio_codec_ctx_, audio_params) < 0) {
 
             return false;
 
         }
 
-        audio_codec_ctx_->pkt_timebase = as->time_base;
+        audio_codec_ctx_->pkt_timebase = info.audio_time_base;
 
         audio_codec_ctx_->thread_count = 0;
 
@@ -5326,7 +5295,7 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
         }
 
-        audio_time_base_ = as->time_base;
+        audio_time_base_ = info.audio_time_base;
 
     }
 
