@@ -43,6 +43,7 @@ extern "C" {
 #include "core/frame.h"
 #include "core/frame_queue.h"
 #include "core/scheduler.h"
+#include "core/video_decoder_resources.h"
 #include "core/worker_thread.h"
 
 #include "decoder/decoder_capability.h"
@@ -862,17 +863,17 @@ private:
 
 
 
-    AVCodecContext* video_codec_ctx_{nullptr};
+    CodecContextPtr video_codec_ctx_;
 
-    AVCodecContext* audio_codec_ctx_{nullptr};
+    CodecContextPtr audio_codec_ctx_;
 
-    AVBufferRef* video_hw_device_ctx_{nullptr};
+    BufferRefPtr video_hw_device_ctx_;
 
     AVPixelFormat video_hw_pixel_fmt_{AV_PIX_FMT_NONE};
 
     decoder::DecoderBackend video_decoder_backend_{decoder::DecoderBackend::Software};
 
-    SwsContext* video_sws_ctx_{nullptr};
+    SwsContextPtr video_sws_ctx_;
 
     int video_sws_src_width_{0};
 
@@ -880,7 +881,7 @@ private:
 
     AVPixelFormat video_sws_src_fmt_{AV_PIX_FMT_NONE};
 
-    SwrContext* audio_swr_ctx_{nullptr};
+    SwrContextPtr audio_swr_ctx_;
 
     uint64_t swr_in_channel_layout_{0};
 

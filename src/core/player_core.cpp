@@ -5023,11 +5023,7 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
             }
 
-            if (video_hw_device_ctx_) {
-
-                av_buffer_unref(&video_hw_device_ctx_);
-
-            }
+            video_hw_device_ctx_.reset();
 
             video_hw_pixel_fmt_ = AV_PIX_FMT_NONE;
 
@@ -5039,19 +5035,11 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
         auto try_open_video_decoder_with_backend = [&](decoder::DecoderBackend backend) -> bool {
 
-            if (video_codec_ctx_) {
+            video_codec_ctx_.reset();
 
-                avcodec_free_context(&video_codec_ctx_);
+            video_codec_ctx_.reset(avcodec_alloc_context3(codec));
 
-                video_codec_ctx_ = nullptr;
-
-            }
-
-
-
-            video_codec_ctx_ = avcodec_alloc_context3(codec);
-
-            if (!video_codec_ctx_ || !configure_video_codec_ctx(video_codec_ctx_, backend)) {
+            if (!video_codec_ctx_ || !configure_video_codec_ctx(video_codec_ctx_.get(), backend)) {
 
                 return false;
 
@@ -5077,7 +5065,7 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
             case decoder::DecoderBackend::VAAPI:
 
-                backend_ready = tryConfigureHardwareDecode(codec, video_codec_ctx_, backend);
+                backend_ready = tryConfigureHardwareDecode(codec, video_codec_ctx_.get(), backend);
 
                 break;
 
@@ -5128,7 +5116,7 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
 
 
-            if (avcodec_open2(video_codec_ctx_, codec, nullptr) < 0) {
+            if (avcodec_open2(video_codec_ctx_.get(), codec, nullptr) < 0) {
 
                 LOG_WARNING("avcodec_open2 failed for backend "
 
@@ -5202,13 +5190,7 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
             reset_video_hw_binding();
 
-            if (video_codec_ctx_) {
-
-                avcodec_free_context(&video_codec_ctx_);
-
-                video_codec_ctx_ = nullptr;
-
-            }
+            video_codec_ctx_.reset();
 
             return false;
 
@@ -5269,7 +5251,7 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
         }
 
-        audio_codec_ctx_ = avcodec_alloc_context3(codec);
+        audio_codec_ctx_.reset(avcodec_alloc_context3(codec));
 
         if (!audio_codec_ctx_) {
 
@@ -5277,7 +5259,7 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
         }
 
-        if (avcodec_parameters_to_context(audio_codec_ctx_, audio_params) < 0) {
+        if (avcodec_parameters_to_context(audio_codec_ctx_.get(), audio_params) < 0) {
 
             return false;
 
@@ -5289,7 +5271,7 @@ bool PlayerCore::initDecoders(const PlaybackOpenPlan& plan) {
 
         audio_codec_ctx_->thread_type = FF_THREAD_FRAME;
 
-        if (avcodec_open2(audio_codec_ctx_, codec, nullptr) < 0) {
+        if (avcodec_open2(audio_codec_ctx_.get(), codec, nullptr) < 0) {
 
             return false;
 
@@ -5325,33 +5307,15 @@ void PlayerCore::releaseDecoders() {
 
     audio_decoder_packet_serial_ = kInvalidTimelineSerial;
 
-    if (video_hw_device_ctx_) {
-
-        av_buffer_unref(&video_hw_device_ctx_);
-
-        video_hw_device_ctx_ = nullptr;
-
-    }
+    video_hw_device_ctx_.reset();
 
     video_hw_pixel_fmt_ = AV_PIX_FMT_NONE;
 
     video_decoder_backend_ = decoder::DecoderBackend::Software;
 
-    if (video_codec_ctx_) {
+    video_codec_ctx_.reset();
 
-        avcodec_free_context(&video_codec_ctx_);
-
-        video_codec_ctx_ = nullptr;
-
-    }
-
-    if (audio_codec_ctx_) {
-
-        avcodec_free_context(&audio_codec_ctx_);
-
-        audio_codec_ctx_ = nullptr;
-
-    }
+    audio_codec_ctx_.reset();
 
 }
 
@@ -5374,7 +5338,7 @@ bool PlayerCore::configureD3D11HardwareFramesContext(AVCodecContext* codec_ctx) 
 
     AVBufferRef* frames_ref = nullptr;
 
-    const int params_ret = avcodec_get_hw_frames_parameters(codec_ctx, video_hw_device_ctx_, video_hw_pixel_fmt_, &frames_ref);
+    const int params_ret = avcodec_get_hw_frames_parameters(codec_ctx, video_hw_device_ctx_.get(), video_hw_pixel_fmt_, &frames_ref);
 
     if (params_ret < 0 || !frames_ref) {
 
@@ -5543,16 +5507,16 @@ bool PlayerCore::tryConfigureHardwareDecode(const AVCodec* codec,
 
     }
 
-    video_hw_device_ctx_ = create_result.device_context;
+    video_hw_device_ctx_.reset(create_result.device_context);
     codec_ctx->get_format = &PlayerCore::selectVideoPixelFormat;
     codec_ctx->opaque = this;
-    codec_ctx->hw_device_ctx = av_buffer_ref(video_hw_device_ctx_);
+    codec_ctx->hw_device_ctx = av_buffer_ref(video_hw_device_ctx_.get());
     if (!codec_ctx->hw_device_ctx) {
 
         LOG_WARNING("Failed to attach "
                     << decoder::DecoderFactory::backendName(backend)
                     << " device context, fallback to software decode");
-        av_buffer_unref(&video_hw_device_ctx_);
+        video_hw_device_ctx_.reset();
         video_hw_pixel_fmt_ = AV_PIX_FMT_NONE;
         return false;
 
@@ -5879,11 +5843,11 @@ bool PlayerCore::ensureVideoScaler(const AVFrame* src_frame) {
 
     releaseVideoScaler();
 
-    video_sws_ctx_ = sws_getContext(src_frame->width, src_frame->height, src_fmt,
+    video_sws_ctx_.reset(sws_getContext(src_frame->width, src_frame->height, src_fmt,
 
-                                    src_frame->width, src_frame->height, AV_PIX_FMT_YUV420P,
+                                        src_frame->width, src_frame->height, AV_PIX_FMT_YUV420P,
 
-                                    SWS_BILINEAR, nullptr, nullptr, nullptr);
+                                        SWS_BILINEAR, nullptr, nullptr, nullptr));
 
     if (!video_sws_ctx_) {
 
@@ -5941,7 +5905,7 @@ bool PlayerCore::convertVideoFrameToYuv420(const AVFrame* src_frame, AVFrame* ds
 
 
 
-    const int scaled = sws_scale(video_sws_ctx_,
+    const int scaled = sws_scale(video_sws_ctx_.get(),
 
                                  src_frame->data,
 
@@ -5973,13 +5937,7 @@ bool PlayerCore::convertVideoFrameToYuv420(const AVFrame* src_frame, AVFrame* ds
 
 void PlayerCore::releaseVideoScaler() {
 
-    if (video_sws_ctx_) {
-
-        sws_freeContext(video_sws_ctx_);
-
-        video_sws_ctx_ = nullptr;
-
-    }
+    video_sws_ctx_.reset();
 
     video_sws_src_width_ = 0;
 
@@ -6019,13 +5977,13 @@ bool PlayerCore::ensureAudioResampler(const AVFrame* frame) {
 
     const int out_sample_rate = std::max(1, audio_player_->outputSampleRate());
 
-    const int codec_channels = media::ffmpeg_compat::codecContextChannels(audio_codec_ctx_, 2);
+    const int codec_channels = media::ffmpeg_compat::codecContextChannels(audio_codec_ctx_.get(), 2);
     const int in_channels = std::max(1, media::ffmpeg_compat::frameChannels(frame, codec_channels));
     const int out_channels = std::max(1, audio_player_->outputChannels());
 
     uint64_t desired_in_layout = media::ffmpeg_compat::frameChannelLayout(frame);
     if (desired_in_layout == 0) {
-        desired_in_layout = media::ffmpeg_compat::codecContextChannelLayout(audio_codec_ctx_);
+        desired_in_layout = media::ffmpeg_compat::codecContextChannelLayout(audio_codec_ctx_.get());
     }
     if (desired_in_layout == 0) {
         desired_in_layout = media::ffmpeg_compat::defaultChannelLayout(in_channels);
@@ -6033,7 +5991,7 @@ bool PlayerCore::ensureAudioResampler(const AVFrame* frame) {
 
     uint64_t desired_out_layout = media::ffmpeg_compat::defaultChannelLayout(out_channels);
     if (desired_out_layout == 0) {
-        desired_out_layout = media::ffmpeg_compat::codecContextChannelLayout(audio_codec_ctx_);
+        desired_out_layout = media::ffmpeg_compat::codecContextChannelLayout(audio_codec_ctx_.get());
     }
     if (desired_out_layout == 0) {
         return false;
@@ -6093,7 +6051,8 @@ bool PlayerCore::ensureAudioResampler(const AVFrame* frame) {
         return false;
     }
 
-    const int swr_alloc_ret = swr_alloc_set_opts2(&audio_swr_ctx_,
+    SwrContext* swr_raw = nullptr;
+    const int swr_alloc_ret = swr_alloc_set_opts2(&swr_raw,
                                                   &swr_out_layout,
                                                   swr_out_sample_fmt_,
                                                   swr_out_sample_rate_,
@@ -6102,20 +6061,21 @@ bool PlayerCore::ensureAudioResampler(const AVFrame* frame) {
                                                   swr_in_sample_rate_,
                                                   0,
                                                   nullptr);
+    audio_swr_ctx_.reset(swr_raw);
     av_channel_layout_uninit(&swr_in_layout);
     av_channel_layout_uninit(&swr_out_layout);
-    if (swr_alloc_ret < 0 || !audio_swr_ctx_ || swr_init(audio_swr_ctx_) < 0) {
+    if (swr_alloc_ret < 0 || !audio_swr_ctx_ || swr_init(audio_swr_ctx_.get()) < 0) {
 #else
-    audio_swr_ctx_ = swr_alloc_set_opts(nullptr,
-                                        static_cast<int64_t>(swr_out_channel_layout_),
-                                        swr_out_sample_fmt_,
-                                        swr_out_sample_rate_,
-                                        static_cast<int64_t>(swr_in_channel_layout_),
-                                        swr_in_sample_fmt_,
-                                        swr_in_sample_rate_,
-                                        0,
-                                        nullptr);
-    if (!audio_swr_ctx_ || swr_init(audio_swr_ctx_) < 0) {
+    audio_swr_ctx_.reset(swr_alloc_set_opts(nullptr,
+                                            static_cast<int64_t>(swr_out_channel_layout_),
+                                            swr_out_sample_fmt_,
+                                            swr_out_sample_rate_,
+                                            static_cast<int64_t>(swr_in_channel_layout_),
+                                            swr_in_sample_fmt_,
+                                            swr_in_sample_rate_,
+                                            0,
+                                            nullptr));
+    if (!audio_swr_ctx_ || swr_init(audio_swr_ctx_.get()) < 0) {
 #endif
 
         releaseAudioResampler();
@@ -6136,13 +6096,7 @@ bool PlayerCore::ensureAudioResampler(const AVFrame* frame) {
 
 void PlayerCore::releaseAudioResampler() {
 
-    if (audio_swr_ctx_) {
-
-        swr_free(&audio_swr_ctx_);
-
-        audio_swr_ctx_ = nullptr;
-
-    }
+    audio_swr_ctx_.reset();
 
     swr_in_channel_layout_ = 0;
 
@@ -6821,13 +6775,13 @@ bool PlayerCore::applySeekSideEffects(double timestamp,
 
         if (video_codec_ctx_) {
 
-            avcodec_flush_buffers(video_codec_ctx_);
+            avcodec_flush_buffers(video_codec_ctx_.get());
 
         }
 
         if (audio_codec_ctx_) {
 
-            avcodec_flush_buffers(audio_codec_ctx_);
+            avcodec_flush_buffers(audio_codec_ctx_.get());
 
         }
 
@@ -7544,7 +7498,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
         av_frame_unref(out.frame);
 
-        int ret = avcodec_receive_frame(video_codec_ctx_, out.frame);
+        int ret = avcodec_receive_frame(video_codec_ctx_.get(), out.frame);
 
         if (ret >= 0) {
 
@@ -7685,7 +7639,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
             }
 
-            ret = avcodec_send_packet(video_codec_ctx_, demux_packet.packet.get());
+            ret = avcodec_send_packet(video_codec_ctx_.get(), demux_packet.packet.get());
 
             counters_.video_send_packet_last_ret.store(ret);
 
@@ -7762,7 +7716,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
 
 
-        ret = avcodec_send_packet(video_codec_ctx_, nullptr);
+        ret = avcodec_send_packet(video_codec_ctx_.get(), nullptr);
 
         if (ret == AVERROR(EAGAIN)) {
 
@@ -7835,7 +7789,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
         av_frame_unref(frame);
 
-        int ret = avcodec_receive_frame(audio_codec_ctx_, frame);
+        int ret = avcodec_receive_frame(audio_codec_ctx_.get(), frame);
 
         if (ret >= 0) {
 
@@ -7892,7 +7846,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
             audio_decoder_draining_ = false;
 
-            ret = avcodec_send_packet(audio_codec_ctx_, demux_packet.packet.get());
+            ret = avcodec_send_packet(audio_codec_ctx_.get(), demux_packet.packet.get());
 
             if (ret == AVERROR(EAGAIN)) {
 
@@ -7949,7 +7903,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
 
 
-        ret = avcodec_send_packet(audio_codec_ctx_, nullptr);
+        ret = avcodec_send_packet(audio_codec_ctx_.get(), nullptr);
 
         if (ret == AVERROR(EAGAIN)) {
 
@@ -8007,7 +7961,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
     const int64_t dst_nb_samples_i64 = av_rescale_rnd(
 
-        swr_get_delay(audio_swr_ctx_, frame->sample_rate) + frame->nb_samples,
+        swr_get_delay(audio_swr_ctx_.get(), frame->sample_rate) + frame->nb_samples,
 
         swr_out_sample_rate_, frame->sample_rate, AV_ROUND_UP);
 
@@ -8034,7 +7988,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
 
 
-    const int converted = swr_convert(audio_swr_ctx_, &dst_data, dst_nb_samples,
+    const int converted = swr_convert(audio_swr_ctx_.get(), &dst_data, dst_nb_samples,
 
                                       (const uint8_t**)frame->extended_data, frame->nb_samples);
 

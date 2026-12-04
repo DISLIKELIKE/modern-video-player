@@ -411,6 +411,7 @@ set(MVP_PLAYER_SOURCES
     src/core/scheduler.cpp
     src/core/playback_strategy.cpp
     src/core/player_core.cpp
+    src/core/video_decoder_resources.cpp
     src/platform/env.cpp
     src/platform/platform_capabilities.cpp
     src/platform/hw_device_factory.cpp

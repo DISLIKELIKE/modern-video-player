@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T22 PlayerCore 5 个 FFmpeg 资源成员改为 unique_ptr+自定义删除器（新增 video_decoder_resources） | 按计划 | 构建 0 警告；CTest 9/9；回归一致；5 项专项检查与 17 样本 PASS |
 | 2026-12-04 | T23 Demuxer 新增加锁的 videoCodecName/codecParameters；player_core 中 open/initDecoders 改用新接口 | 按计划 | 构建 0 警告；CTest 9/9；回归一致；17 样本格式回归 PASS 且新旧版解码路径一致 |
 | 2026-12-04 | T21 新增 SdlSubsystemGuard（SDL 引用计数）；渲染器/Display/AudioPlayer 各自持有子系统引用，删除无条件 SDL_Quit | 按计划（守卫语义经用户确认） | 构建 0 警告；CTest 9/9；回归一致；渲染器回退与三种后端关闭重开 PASS |
 | 2026-12-04 | T20 解码器工厂改为描述表；新增 CTest core_decoder_order | 按计划 | 测试先在旧代码上通过；构建 0 警告；CTest 9/9；回归一致；解码器输出与旧版一致 |
@@ -696,6 +697,28 @@
   - Debug/Release 构建 0 错误 0 警告；CTest 两配置 9/9；回归 `logs/after-T23-Debug.txt`/`-Release.txt` 一致。
   - 17 样本格式回归：`tools/run_all_checks.ps1 -ExecutablePath build-vs2022-x64/Release/...` 退出码 0，报告 `logs/T23-format-regression.txt` 17/17 PASS。
   - 17 个样本逐个以 `--performance-log-check`（1.5 秒播放）新旧版对照：打开、解码后端（D3D11VA 14 个、Software 3 个：mpeg2video 与两个 AV1）、渲染后端、音频初始化、结果全部一致。
+- 结论：通过。
+
+## T22 视频解码会话拆分第一步：FFmpeg 资源 RAII（2026-12-04）
+
+任务级别：标准任务（行为不变重构）。依据计划文档 `docs/plans/NEXT_OPTIMIZATION_FOR_GPT_2026-11-11_DETAILED.md` 第 543 行起；按计划不建 `VideoDecoderSession` 类。
+
+- 前置查阅（编辑器读文件通道）：`C:/Users/PVT01/Desktop/ai-agents/ai守则/CppQt_KnowledgeBase/90-AI上下文包/AI编码指令.md`、`10-所有权与生命周期/借用悬挂的三道防线.md`、`10-所有权与生命周期/智能指针的适用边界.md`。采用：唯一所有者用 `unique_ptr`+自定义删除器（比手写 RAII 更简洁且自带移动语义）；借用指针（`.get()`）只在调用期间使用，不得逃逸作用域。
+- 修改：
+  1. 新增 `include/core/video_decoder_resources.h`（仅前置声明 FFmpeg 类型，定义 4 个删除器及 `CodecContextPtr/BufferRefPtr/SwsContextPtr/SwrContextPtr`）与 `src/core/video_decoder_resources.cpp`（删除器分别调用 `avcodec_free_context`、`av_buffer_unref`、`sws_freeContext`、`swr_free`）；`CMakeLists.txt` 的 `MVP_PLAYER_SOURCES` 加入该 cpp。
+  2. `include/core/player_core.h`：`video_codec_ctx_`/`audio_codec_ctx_` → `CodecContextPtr`，`video_hw_device_ctx_` → `BufferRefPtr`，`video_sws_ctx_` → `SwsContextPtr`，`audio_swr_ctx_` → `SwrContextPtr`。
+  3. `src/core/player_core.cpp`：手写释放（`avcodec_free_context`+置空、`av_buffer_unref(&成员)`、`sws_freeContext`+置空、`swr_free`+置空）改为 `.reset()`；`avcodec_alloc_context3`、`sws_getContext`、`create_result.device_context`、旧 API `swr_alloc_set_opts` 的结果改为 `.reset(...)` 接管；传给 FFmpeg/内部函数处改 `.get()`；`swr_alloc_set_opts2` 需要二级指针，改为局部 `SwrContext* swr_raw` 调用后立即 `audio_swr_ctx_.reset(swr_raw)`（失败分支仍由 `releaseAudioResampler()` 释放，与原逻辑一致）。
+  4. 未改：`->` 访问与判空；`av_buffer_unref(&video_codec_ctx_->hw_device_ctx)`（codec 上下文自身字段）；`selectVideoPixelFormat` 中的 `!self->video_hw_device_ctx_`。
+- 锁与释放顺序：`releaseDecoders()` 仍在 `scoped_lock(video_codec_mutex_, audio_codec_mutex_)` 内按原顺序 scaler → resampler → hw device → video codec → audio codec 逐个 `.reset()`；seek 处 `avcodec_flush_buffers` 仍在原锁内。`~PlayerCore()` 调用 `close()` → `releaseDecoders()` 显式释放，成员析构时已为空，析构顺序不影响行为。
+- 反模式速查表自检（`50-反模式清单/50-反模式速查表.md`）：1 布尔陷阱——未新增 bool 参数；2 标量参数爆炸——未新增接口；3 继承 QThread——不适用（无 Qt）；4 借用逃逸——`.get()` 仅作调用实参，`hw_device_ctx` 通过 `av_buffer_ref` 新建引用而非借用，通过；5 对象树+智能指针双管——不适用（无 QObject）；FFmpeg 对象只由 unique_ptr 一处管理，原手写释放已全部删除，通过；6 Pimpl 析构——不适用（删除器在 .cpp 定义，头文件仅需不完整类型）；7 shared_ptr 滥用——未使用；8 指针表示无值——未新增；9 deleteLater——不适用；10 volatile——未使用。
+- 日志：行为不变重构，未新增或修改日志（原有解码器打开/回退日志保留）。
+- 边界：硬解设备创建失败、`av_buffer_ref` 失败、`swr_alloc_set_opts2`/`swr_init` 失败、重复打开解码器（先 reset 再分配）、关闭时成员已空均保持原处理；Linux/旧 FFmpeg 的 `swr_alloc_set_opts` 分支本机未编译（FFmpeg 8 走新 API），标注待验证。
+- 加密处理：5 个文件在 `tmp/t22/*.txt` 编辑（BOM+LF 与原文件一致）后 Move-Item 落位，落位后文件头均非 `%TSD-Header-###%`，哈希与副本一致。
+- 验证：
+  - Debug/Release 构建退出码 0，`warning (C|LNK)` 0、` error ` 0（`logs/t22-build-*.txt`）；CTest 两配置 9/9。
+  - 回归 `logs/after-T22-Debug.txt`/`-Release.txt` 与基线比对均 `SIGNATURE IDENTICAL`。
+  - Release：`--frame-step-check`、`--screenshot-check`、`--forced-failsession-check ... 2200` 退出 0 且 PASS；`MVP_RENDERER_BACKEND=software` 下 `--screenshot-check`、`--seek-burst-serial-check ... 6` 退出 0 且 PASS（`logs/t22-accept-*.txt`）。
+  - 17 样本：`tools/run_all_checks.ps1` 退出 0，`logs/t22-all-checks.txt` 17 行全部 PASS。
 - 结论：通过。
 
 ## 解密与提交记录（2026-12-02）
