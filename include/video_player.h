@@ -2,15 +2,23 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "core/control_mailbox.h"
 #include "core/player_core.h"
 #include "subtitle/subtitle_parser.h"
 
 namespace vp {
+
+struct ControlSubmission {
+    core::ControlSubmitResult result;
+    uint64_t command_id;
+};
 
 class VideoPlayer {
 public:
@@ -42,6 +50,18 @@ public:
     bool consumeNextItemRequest();
     bool consumePreviousItemRequest();
     bool consumeOpenFileRequest(std::string& path);
+
+    // 异步控制：任意线程提交，在调用 pumpEvents() 的线程上按序执行。
+    ControlSubmission submitOpen(const std::string& path);
+    ControlSubmission submitPlay();
+    ControlSubmission submitPause();
+    ControlSubmission submitSeek(double seconds);
+    ControlSubmission submitStop();
+    ControlSubmission submitClose();
+    std::vector<core::ControlResult> consumeControlResults();
+    uint64_t controlSessionId() const;
+    // 关闭邮箱，未执行命令回执 Cancelled；之后的提交均被拒绝。
+    void shutdownControl();
 
     bool isPlaying() const;
     bool isPaused() const;
@@ -110,7 +130,18 @@ public:
     bool toggleSubtitleEnabled();
 
 private:
+    ControlSubmission submitControl(core::ControlCommandType type, double seek_seconds, std::string path);
+    void executeControlCommand(const core::ControlCommand& command);
+    void pushControlResult(const core::ControlResult& result);
+    void drainControlCommands();
+
     const std::unique_ptr<core::PlayerCore> core_player_;
+    core::ControlMailbox control_mailbox_{32};
+    std::atomic<uint64_t> next_command_id_{1};
+    std::atomic<uint64_t> issued_session_{0};
+    std::atomic<uint64_t> control_session_{0};
+    std::mutex control_results_mutex_;
+    std::vector<core::ControlResult> control_results_;
     std::atomic<bool> playing_{false};
     std::atomic<bool> paused_{false};
     std::atomic<double> current_time_{0.0};

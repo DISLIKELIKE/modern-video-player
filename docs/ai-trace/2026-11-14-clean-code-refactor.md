@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-04 | T25 VideoPlayer 接入控制邮箱：submit* 异步接口、pumpEvents 线程执行、轮询回执；新增 CTest player_async_control | 用户审核通过接入方案 | 构建 0 警告；CTest 11/11；回归一致；17 样本 PASS |
 | 2026-12-04 | T25 修订：Close 在队列满时使用 1 个保留位；新增 2 个用例；提交 VideoPlayer 接入方案待审 | 用户确认 3 项 | 构建 0 警告；CTest 10/10；邮箱测试重复 50 次通过 |
 | 2026-12-04 | T25 新增独立 ControlMailbox 原型与 CTest core_control_mailbox（未接入播放流程） | 按计划（交付后停止） | 构建 0 警告；CTest 10/10；邮箱测试重复 50 次通过；回归一致 |
 | 2026-12-04 | T22 PlayerCore 5 个 FFmpeg 资源成员改为 unique_ptr+自定义删除器（新增 video_decoder_resources） | 按计划 | 构建 0 警告；CTest 9/9；回归一致；5 项专项检查与 17 样本 PASS |
@@ -774,6 +775,27 @@
   2. 回执用轮询 `consumeControlResults()` 还是注册回调？
   3. 命令在 `pumpEvents()` 线程执行是否认可？
   4. 本步是否只加 API 与测试，不改应用主循环？
+
+### T25 接入 VideoPlayer 实施（2026-12-04）
+
+- 用户确认：① 同步/异步 API 并存；② 回执用轮询；③ 命令在 `pumpEvents()` 线程执行；④ 只加 API 与测试，不改应用主循环。
+- 修改：
+  1. `include/video_player.h`：新增 `ControlSubmission{result, command_id}`；公开 `submitOpen/Play/Pause/Seek/Stop/Close`、`consumeControlResults()`、`controlSessionId()`、`shutdownControl()`；私有成员 `ControlMailbox control_mailbox_{32}`、命令号/已分配会话/活动会话三个原子量、回执列表及其互斥量。未改动任何既有声明。
+  2. `src/video_player.cpp`：
+     - `pumpEvents()`：在原 `core_player_->pumpEvents()` 后调用 `drainControlCommands()`，以 0 超时取完当前命令逐条执行。无命令时只多一次加锁判空。
+     - 提交：`Open` 分配“已分配会话+1”，其余命令使用最近分配的会话；邮箱拒绝时立即写 `Rejected` 回执（`error_code` 为 `ControlSubmitResult` 数值）。
+     - 执行：非 Open 命令在无活动会话（未打开、打开失败、已 Close）或会话与活动会话不一致时回执 `Rejected`；Open 先 `setCurrentSession`（使更早会话的命令在提交时即被拒），成功设为活动会话，失败回执 `Failed` 并清空活动会话；Close 执行 `close()` 后清空活动会话；其余命令调用原同步方法并回执 `Completed`。
+     - `~VideoPlayer()`：先 `shutdownControl()`（剩余命令回执 `Cancelled`，Warning 日志记录数量），再原 `close()`。
+  3. 新增 `tests/video_player_control_tests.cpp` 与 CTest `player_async_control`（参数 `juren-30s.mp4`，TIMEOUT 60），5 个用例：未打开时 Play 被拒；Open→Play→Seek(5s)→Pause 全部完成、位置到达 ≥4s、暂停态、Close 后同会话 Play 被拒；打开不存在文件回执 Failed 且后续 Play 被拒；`shutdownControl` 后剩余命令 Cancelled、新提交 RejectedClosed；另一线程提交（`join` 回收）、主线程 pump 执行。
+- 日志：执行完成记 Info（CommandId、类型、会话、耗时），拒绝/失败记 Warning（含当前会话与原因），关闭取消记 Warning（数量）。
+- 边界：已覆盖——未打开、打开失败、旧会话、关闭后提交、析构时剩余命令、跨线程提交。未覆盖——邮箱满（由 `core_control_mailbox` 覆盖）、同一 pump 中 Open 耗时长导致后续命令延迟（同步执行，属预期）。
+- 过程记录：首次 Release 运行 `player_async_control` 失败——测试在 Seek 后立即 Pause，位置缓存尚未被播放回调刷新（实际=0.128）。属测试时序假设错误，改为 Seek 后继续 pump 直到位置 ≥4s（上限 3 秒）再 Pause；实现未改。
+- 加密处理：3 个文件经 `tmp/t25c/*.txt` 编辑后 Move-Item 落位（`include`/`src` BOM+LF、`tests` 无 BOM+LF），文件头均非 `%TSD-Header-###%`。
+- 验证：
+  - Debug/Release 构建 0 警告 0 错误（`logs/t25c-build-*.txt`）；CTest 两配置 11/11；`player_async_control` Release 重复 10 次通过。
+  - 回归 `logs/after-T25c-Debug.txt`/`-Release.txt` 均 `SIGNATURE IDENTICAL`；17 样本 `run_all_checks.ps1` 退出 0，17/17 PASS。
+  - Release `--frame-step-check`、`--screenshot-check`、`--seek-burst-serial-check ... 6` 退出 0 且 PASS（`logs/t25c-accept-*.txt`）。`--playlist-flow-check` 以 3 项调用退出 2 为参数不足（需 ≥5 项，旧版同样退出 2），5 项版本由 CTest `player_playlist_flow` 覆盖并通过。
+- 结论：通过。应用主循环未使用异步 API，现有播放行为不变。
 
 ## 解密与提交记录（2026-12-02）
 

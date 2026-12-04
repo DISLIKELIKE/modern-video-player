@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <system_error>
+#include <utility>
 
 #include "logger.h"
 #include "decoder/decoder_factory.h"
@@ -23,6 +25,7 @@ VideoPlayer::VideoPlayer() : core_player_(std::make_unique<core::PlayerCore>()) 
 }
 
 VideoPlayer::~VideoPlayer() {
+    shutdownControl();
     close();
 }
 
@@ -134,6 +137,138 @@ bool VideoPlayer::stepFrameForward() {
 /// 驱动显示层事件泵，让输入和窗口请求传递到底层核心。
 void VideoPlayer::pumpEvents() {
     core_player_->pumpEvents();
+    drainControlCommands();
+}
+
+ControlSubmission VideoPlayer::submitOpen(const std::string& path) {
+    return submitControl(core::ControlCommandType::Open, 0.0, path);
+}
+
+ControlSubmission VideoPlayer::submitPlay() {
+    return submitControl(core::ControlCommandType::Play, 0.0, {});
+}
+
+ControlSubmission VideoPlayer::submitPause() {
+    return submitControl(core::ControlCommandType::Pause, 0.0, {});
+}
+
+ControlSubmission VideoPlayer::submitSeek(double seconds) {
+    return submitControl(core::ControlCommandType::Seek, seconds, {});
+}
+
+ControlSubmission VideoPlayer::submitStop() {
+    return submitControl(core::ControlCommandType::Stop, 0.0, {});
+}
+
+ControlSubmission VideoPlayer::submitClose() {
+    return submitControl(core::ControlCommandType::Close, 0.0, {});
+}
+
+std::vector<core::ControlResult> VideoPlayer::consumeControlResults() {
+    std::lock_guard<std::mutex> lock(control_results_mutex_);
+    std::vector<core::ControlResult> results;
+    results.swap(control_results_);
+    return results;
+}
+
+uint64_t VideoPlayer::controlSessionId() const {
+    return control_session_.load();
+}
+
+void VideoPlayer::shutdownControl() {
+    const std::vector<core::ControlCommand> pending = control_mailbox_.close();
+    for (const auto& command : pending) {
+        pushControlResult({command.command_id, command.session_id, core::ControlCompletion::Cancelled, 0});
+    }
+    if (!pending.empty()) {
+        LOG_WARNING("[异步控制][关闭] 未执行命令已取消；数量=" << pending.size() << "；结果=Cancelled");
+    }
+}
+
+/// Open 分配新会话；其余命令归属最近一次已提交的会话。
+ControlSubmission VideoPlayer::submitControl(core::ControlCommandType type, double seek_seconds, std::string path) {
+    const uint64_t command_id = next_command_id_.fetch_add(1);
+    const uint64_t session_id = type == core::ControlCommandType::Open
+                                    ? issued_session_.fetch_add(1) + 1
+                                    : issued_session_.load();
+    const core::ControlSubmitResult result =
+        control_mailbox_.submit({command_id, session_id, type, seek_seconds, std::move(path)});
+    if (result != core::ControlSubmitResult::Accepted) {
+        pushControlResult({command_id, session_id, core::ControlCompletion::Rejected, static_cast<int>(result)});
+    }
+    return {result, command_id};
+}
+
+void VideoPlayer::drainControlCommands() {
+    core::ControlCommand command{};
+    while (control_mailbox_.waitPop(command, std::chrono::milliseconds(0))) {
+        executeControlCommand(command);
+    }
+}
+
+/// 在 pumpEvents 线程上执行单条命令；非 Open 命令只作用于已打开的同一会话。
+void VideoPlayer::executeControlCommand(const core::ControlCommand& command) {
+    const auto begin = std::chrono::steady_clock::now();
+    const uint64_t active_session = control_session_.load();
+    core::ControlCompletion completion = core::ControlCompletion::Completed;
+    const char* reason = "";
+
+    if (command.type != core::ControlCommandType::Open && active_session == 0) {
+        completion = core::ControlCompletion::Rejected;
+        reason = "尚未通过异步接口打开媒体";
+    } else if (command.type != core::ControlCommandType::Open && command.session_id != active_session) {
+        completion = core::ControlCompletion::Rejected;
+        reason = "命令会话与当前已打开会话不一致";
+    } else {
+        switch (command.type) {
+        case core::ControlCommandType::Open: {
+            control_mailbox_.setCurrentSession(command.session_id);
+            const bool opened = open(command.path);
+            control_session_.store(opened ? command.session_id : 0);
+            if (!opened) {
+                completion = core::ControlCompletion::Failed;
+                reason = "打开媒体失败";
+            }
+            break;
+        }
+        case core::ControlCommandType::Play:
+            play();
+            break;
+        case core::ControlCommandType::Pause:
+            pause();
+            break;
+        case core::ControlCommandType::Seek:
+            seek(command.seek_seconds);
+            break;
+        case core::ControlCommandType::Stop:
+            stop();
+            break;
+        case core::ControlCommandType::Close:
+            close();
+            control_session_.store(0);
+            break;
+        }
+    }
+
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
+    if (completion == core::ControlCompletion::Completed) {
+        LOG_INFO("[异步控制][CommandId=" << command.command_id << "][执行] 命令完成；类型="
+                 << core::controlCommandTypeName(command.type) << "；会话=" << command.session_id
+                 << "；结果=成功；耗时=" << elapsed_ms << "ms");
+    } else {
+        LOG_WARNING("[异步控制][CommandId=" << command.command_id << "][执行] 命令未完成；类型="
+                    << core::controlCommandTypeName(command.type) << "；会话=" << command.session_id
+                    << "；当前会话=" << active_session << "；结果="
+                    << (completion == core::ControlCompletion::Failed ? "失败" : "拒绝")
+                    << "；原因=" << reason << "；耗时=" << elapsed_ms << "ms");
+    }
+    pushControlResult({command.command_id, command.session_id, completion, 0});
+}
+
+void VideoPlayer::pushControlResult(const core::ControlResult& result) {
+    std::lock_guard<std::mutex> lock(control_results_mutex_);
+    control_results_.push_back(result);
 }
 
 bool VideoPlayer::consumeQuitRequest() {
