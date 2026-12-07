@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-07 | T33 codec 锁改 std::mutex，解码失败移到锁外处理 | 第 2 项（方案 B） | 构建 0 警告；非播放 CTest 9/9 |
 | 2026-12-07 | T32 删除 FrameQueue::flushed_；ThreadSafeQueue stop/setEof 持锁修丢失唤醒；新增 CTest core_frame_queue | 第 1 项（方案 A+a） | 基线 20 次、修改后 50 次全通过 |
 | 2026-12-07 | T31 display/audio_player 日志化；saveAppSettings 改收 AppSettings；解析器 catch 收窄；新增 CTest core_parser_fallbacks；解密 settings_checks.cpp | 第 5、10、7 项 | 构建 0 警告；解析回退基线与修改后均 6/6 |
 | 2026-12-07 | T30 删除 VideoFilterChain/AudioFilterChain 及文档引用 | 第 8 项 | 构建 0 警告；无残留引用 |
@@ -1046,6 +1047,16 @@
 - 修改：`include/core/frame_queue.h` 删除 `flushed_` 及 6 处读写；`include/thread_safe_queue.h` 的 `stop()/setEof()/start()` 持 `mutex_` 修改标志，通知在锁外；`src/main.cpp` 删除未使用的 `thread_safe_queue.h`。
 - 测试：新增 `tests/frame_queue_tests.cpp` 与 CTest `core_frame_queue`（8 用例：flush 立即唤醒阻塞 push/pop、清空后可用、超时计数、stop/EOF 立即唤醒阻塞 pop/push、stop 后仍可取出已入队元素）。修改前 20 次全通过（丢失唤醒窗口窄，测试主要证明行为不变），修改后 50 次全通过。
 - 验证：构建 0 警告；非播放 CTest 9/9。
+
+## T33 编解码器锁去递归（2026-12-07，第 2 项）
+
+- 分析：`video_codec_mutex_`/`audio_codec_mutex_` 只在 4 处加锁（`releaseDecoders`、seek 冲刷、`decodeVideoFrame`、`decodeAudioFrame`）。逐个检查持锁期间调用的辅助函数，均不再取 codec 锁；持锁期间会调用 `handleRuntimeFailure`，其回调目前只有 `VideoPlayer` 注册（写原子量与自身互斥量），无重入路径。风险在于公开回调接口：若回调调用 `seek/close`，递归锁会静默产生未定义行为，普通锁会死锁。
+- 修改（用户选择 B）：
+  1. 两把锁改为 `std::mutex`。
+  2. `decodeVideoFrame/decodeAudioFrame` 拆为外层（持锁调用 `decodeVideoFrameLocked/decodeAudioFrameLocked`）+ 锁外处理失败：锁内 12 处失败分支（视频 4、音频 8）改为 `deferRuntimeFailure` 仅记录 `PendingRuntimeFailure`；外层释放锁后记 Warning `[视频解码]/[音频解码][失败处理] 已释放解码锁…` 再调用 `handleRuntimeFailure`，返回值语义不变。
+  3. `include/core/player_core.h` 回调注册处注明：回调可能在工作线程运行，不得回调 PlayerCore 控制接口。
+- 验证：构建 0 警告；非播放 CTest 9/9；统一测试中播放类 CTest、回归、17 样本通过（正常解码路径）。
+- 未覆盖：12 个解码失败分支需解码真实出错才会进入。
 
 ## 解密与提交记录（2026-12-02）
 

@@ -7446,9 +7446,33 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
     }
 
+    PendingRuntimeFailure failure;
+    bool decoded = false;
+    {
+        std::lock_guard<std::mutex> codec_lock(video_codec_mutex_);
+        decoded = decodeVideoFrameLocked(out, failure);
+    }
+    if (failure.pending) {
+        LOG_WARNING("[视频解码][失败处理] 已释放解码锁，开始处理运行时失败；原因=" << failure.reason);
+        return handleRuntimeFailure(failure.code, failure.message, failure.reason, failure.policy);
+    }
+    return decoded;
+}
 
+bool PlayerCore::deferRuntimeFailure(PendingRuntimeFailure& failure,
+                                     ErrorCode code,
+                                     const char* message,
+                                     const char* reason,
+                                     FailureRecoveryPolicy policy) {
+    failure.pending = true;
+    failure.code = code;
+    failure.message = message;
+    failure.reason = reason;
+    failure.policy = policy;
+    return false;
+}
 
-    std::lock_guard<std::recursive_mutex> codec_lock(video_codec_mutex_);
+bool PlayerCore::decodeVideoFrameLocked(VideoFrame& out, PendingRuntimeFailure& failure) {
 
     const auto maybe_log_decode_issue = [&](const std::string& reason) {
 
@@ -7528,7 +7552,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
                             << " backend=" << decoder::DecoderFactory::backendName(video_decoder_backend_));
 
-                return handleRuntimeFailure(ErrorCode::DecoderInitFailed,
+                return deferRuntimeFailure(failure, ErrorCode::DecoderInitFailed,
                                             "failed to prepare video output frame",
                                             "video output frame prepare failed",
                                             FailureRecoveryPolicy::FailSession);
@@ -7578,7 +7602,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
                         << ": " << avErrorToString(ret) << " (" << ret << ")");
 
-            return handleRuntimeFailure(ErrorCode::DecoderInitFailed,
+            return deferRuntimeFailure(failure, ErrorCode::DecoderInitFailed,
                                         "video decoder receive_frame failed",
                                         "video decoder receive failure",
                                         FailureRecoveryPolicy::StopPlayback);
@@ -7612,7 +7636,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
                             << " timeline=" << currentTimelineSerial()
                             << " accepted=" << acceptedTimelineSerial());
 
-                return handleRuntimeFailure(ErrorCode::DecoderInitFailed,
+                return deferRuntimeFailure(failure, ErrorCode::DecoderInitFailed,
                                             "forced fail-session injection (video decode)",
                                             "forced fail-session video decode injection",
                                             FailureRecoveryPolicy::FailSession);
@@ -7683,7 +7707,7 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
 
                             << ": " << avErrorToString(ret) << " (" << ret << ")");
 
-                return handleRuntimeFailure(ErrorCode::DecoderInitFailed,
+                return deferRuntimeFailure(failure, ErrorCode::DecoderInitFailed,
                                             "video decoder send_packet failed",
                                             "video decoder send failure",
                                             FailureRecoveryPolicy::StopPlayback);
@@ -7766,15 +7790,26 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
     }
 
+    PendingRuntimeFailure failure;
+    bool decoded = false;
+    {
+        std::lock_guard<std::mutex> codec_lock(audio_codec_mutex_);
+        decoded = decodeAudioFrameLocked(out, failure);
+    }
+    if (failure.pending) {
+        LOG_WARNING("[音频解码][失败处理] 已释放解码锁，开始处理运行时失败；原因=" << failure.reason);
+        return handleRuntimeFailure(failure.code, failure.message, failure.reason, failure.policy);
+    }
+    return decoded;
+}
 
-
-    std::lock_guard<std::recursive_mutex> codec_lock(audio_codec_mutex_);
+bool PlayerCore::decodeAudioFrameLocked(AudioFrame& out, PendingRuntimeFailure& failure) {
 
     AVFrame* frame = av_frame_alloc();
 
     if (!frame) {
 
-        return handleRuntimeFailure(ErrorCode::DecoderInitFailed,
+        return deferRuntimeFailure(failure, ErrorCode::DecoderInitFailed,
                                     "failed to allocate audio decode frame",
                                     "audio decode frame alloc failure",
                                     FailureRecoveryPolicy::FailSession);
@@ -7821,7 +7856,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
             av_frame_free(&frame);
 
-            return handleRuntimeFailure(ErrorCode::DecoderInitFailed,
+            return deferRuntimeFailure(failure, ErrorCode::DecoderInitFailed,
                                         "audio decoder receive_frame failed",
                                         "audio decoder receive failure",
                                         FailureRecoveryPolicy::StopPlayback);
@@ -7870,7 +7905,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
                 av_frame_free(&frame);
 
-                return handleRuntimeFailure(ErrorCode::DecoderInitFailed,
+                return deferRuntimeFailure(failure, ErrorCode::DecoderInitFailed,
                                             "audio decoder send_packet failed",
                                             "audio decoder send failure",
                                             FailureRecoveryPolicy::StopPlayback);
@@ -7927,7 +7962,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
             av_frame_free(&frame);
 
-            return handleRuntimeFailure(ErrorCode::DecoderInitFailed,
+            return deferRuntimeFailure(failure, ErrorCode::DecoderInitFailed,
                                         "audio decoder drain send_packet failed",
                                         "audio decoder drain send failure",
                                         FailureRecoveryPolicy::StopPlayback);
@@ -7948,7 +7983,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
         av_frame_free(&frame);
 
-        return handleRuntimeFailure(ErrorCode::AudioInitFailed,
+        return deferRuntimeFailure(failure, ErrorCode::AudioInitFailed,
                                     "failed to configure audio resampler",
                                     "audio resampler setup failure",
                                     FailureRecoveryPolicy::FailSession);
@@ -7979,7 +8014,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
         av_frame_free(&frame);
 
-        return handleRuntimeFailure(ErrorCode::AudioInitFailed,
+        return deferRuntimeFailure(failure, ErrorCode::AudioInitFailed,
                                     "failed to allocate audio conversion buffer",
                                     "audio conversion buffer alloc failure",
                                     FailureRecoveryPolicy::FailSession);
@@ -7998,7 +8033,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
         av_frame_free(&frame);
 
-        return handleRuntimeFailure(ErrorCode::AudioInitFailed,
+        return deferRuntimeFailure(failure, ErrorCode::AudioInitFailed,
                                     "audio resampler convert failed",
                                     "audio resampler convert failure",
                                     FailureRecoveryPolicy::FailSession);
@@ -8017,7 +8052,7 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
 
         av_frame_free(&frame);
 
-        return handleRuntimeFailure(ErrorCode::AudioInitFailed,
+        return deferRuntimeFailure(failure, ErrorCode::AudioInitFailed,
                                     "audio conversion produced invalid byte count",
                                     "audio conversion byte count failure",
                                     FailureRecoveryPolicy::FailSession);

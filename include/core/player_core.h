@@ -494,6 +494,7 @@ public:
 
 
 
+    // Callbacks may run on worker threads; they must not call back into PlayerCore control APIs.
     void onStateChanged(StateCallback callback);
 
     void onPositionChanged(PositionCallback callback);
@@ -697,6 +698,20 @@ private:
                               const char* reason,
                               FailureRecoveryPolicy policy);
 
+    // Failure captured under a codec lock; handled only after the lock is released.
+    struct PendingRuntimeFailure {
+        bool pending{false};
+        ErrorCode code{ErrorCode::None};
+        const char* message{nullptr};
+        const char* reason{nullptr};
+        FailureRecoveryPolicy policy{FailureRecoveryPolicy::EmitOnly};
+    };
+    static bool deferRuntimeFailure(PendingRuntimeFailure& failure,
+                                    ErrorCode code,
+                                    const char* message,
+                                    const char* reason,
+                                    FailureRecoveryPolicy policy);
+
     void requestDeferredStop();
 
     void serviceDeferredStop();
@@ -708,6 +723,10 @@ private:
     bool decodeVideoFrame(VideoFrame& out);
 
     bool decodeAudioFrame(AudioFrame& out);
+
+    bool decodeVideoFrameLocked(VideoFrame& out, PendingRuntimeFailure& failure);
+
+    bool decodeAudioFrameLocked(AudioFrame& out, PendingRuntimeFailure& failure);
 
     bool renderFrame(VideoFrame&& frame);
 
@@ -1038,9 +1057,9 @@ private:
 
     std::atomic<bool> first_video_send_completed_logged_{false};
 
-    std::recursive_mutex video_codec_mutex_;
+    std::mutex video_codec_mutex_;
 
-    std::recursive_mutex audio_codec_mutex_;
+    std::mutex audio_codec_mutex_;
 
     TimelineSerial video_decoder_packet_serial_{kInvalidTimelineSerial};
 
