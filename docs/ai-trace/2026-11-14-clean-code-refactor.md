@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-07 | T27 新增纯 C SDK 头文件草案 include/mvp_sdk/mvp_player.h（未实现、未改 CMake） | 按计划（交付后停止） | C11/C++17/导出模式 /W4 /WX 编译通过 |
 | 2026-12-04 | T26 接入：nativeDeviceHandle 替换为 nativeDeviceView；HwDeviceFactory 按 kind 校验；登记 T28 设备丢失任务 | 用户确认设计 | 构建 0 警告；CTest 11/11；三渲染器设备共享新旧一致；回归一致；17 样本 PASS |
 | 2026-12-04 | T26 新增 include/render/native_device_view.h 声明与设备借用视图设计说明（未改调用点） | 按计划（交付后停止） | 头文件 /W4 /WX 独立编译通过；设计为文档审查 |
 | 2026-12-04 | T25 VideoPlayer 接入控制邮箱：submit* 异步接口、pumpEvents 线程执行、轮询回执；新增 CTest player_async_control | 用户审核通过接入方案 | 构建 0 警告；CTest 11/11；回归一致；17 样本 PASS |
@@ -877,6 +878,28 @@
 - 来源：T26 设计第 4 问，用户确认另立任务。
 - 现状证据：`src/` 中无 `DXGI_ERROR_DEVICE_REMOVED`/`DXGI_ERROR_DEVICE_RESET`/`GetDeviceRemovedReason` 处理；`display.cpp` 仅对 SDL 渲染器处理 `SDL_RENDER_DEVICE_RESET`。
 - 待定方向：D3D11 渲染器 `Present`/绘制返回设备移除时记录 `GetDeviceRemovedReason`，经现有 fail-session 路径让 PlayerCore 同时重建渲染器与解码器；OpenGL interop 设备同理。需先确定复现手段（如 `dxcap -forcetdr` 或驱动重置）后再提交方案审核。
+
+## T27 DLL SDK 头文件草案（2026-12-07）
+
+任务级别：标准任务（只交头文件，不实现、不改 CMake）。依据计划文档第 4 章 T27。**交付后停止，等待用户确认。**
+
+- 前置查阅：沿用 T26 已读的 `Architecture-Design/10-架构设计与模式使用规则.md`（第 4 节“替换的是行为契约”：公共接口须定义输入、输出、状态变化、错误语义及调用顺序）与 `30-反模式与审查清单.md`（“SDK 类型和厂商分支遍布核心”）。
+- 交付：`include/mvp_sdk/mvp_player.h`（纯 ASCII、无 BOM、LF）。
+  - 只包含 `<stdint.h>`；不含任何 C++/FFmpeg/SDL 头；`extern "C"` 仅在 `__cplusplus` 下展开。
+  - 顶部注释 4 行：线程要求（同一句柄的所有调用须在创建线程）、`destroy` 前须 `close`、UTF-8、错误码约定。
+  - 句柄：`typedef struct mvp_player mvp_player;`（opaque）。
+  - 计划要求的 12 个函数全部声明，均返回 `int`（`MVP_OK`=0，失败为负数 `MVP_ERR_*`），输出值经指针参数返回。
+  - 导出宏 `MVP_SDK_API`（Windows 下按 `MVP_SDK_BUILD` 切换 dllexport/dllimport）与调用约定 `MVP_SDK_CALL`（`__cdecl`）。
+- 计划原文之外的取舍（待确认）：
+  1. `mvp_player_destroy(mvp_player**)`：成功后置空调用方指针，防止重复释放；仍在打开状态时返回 `MVP_ERR_INVALID_STATE`，与“destroy 前必须 close”一致，不隐式关闭。
+  2. 错误码与状态值用 `#define` 而非 `enum`：C 中 enum 底层大小由编译器决定，跨编译器 ABI 不稳定。
+  3. 状态值 7 个（IDLE/OPENED/PLAYING/PAUSED/STOPPED/ENDED/FAILED），对应 `PlayerCore` 的播放/会话状态；具体映射在实现阶段确定。
+  4. `MVP_ERR_WRONG_THREAD`：实现可检测跨线程调用并失败可见，而非未定义行为。
+  5. `mvp_player_last_error` 输出指针由 DLL 持有，有效期到同一句柄的下一次调用；成功时保证非 NULL（无错误为空串）。
+  6. 未提供 `create` 参数（窗口尺寸、渲染器偏好等）与事件回调，留待实现方案。
+- 验证：`cl /W4 /WX` 分别以 C11（`/TC /std:c11`）、C++17（`/TP`）、`MVP_SDK_BUILD` 导出模式编译仅包含该头的临时源文件（`tmp/t27/check.c(.cpp)`），全部通过；`Select-String` 确认头内唯一 `#include` 为 `<stdint.h>`。未改 CMake，未参与构建，因此未重跑全量构建与回归。
+- 加密处理：经 `tmp/t27/mvp_player.h.txt` 落位，文件头非 `%TSD-Header-###%`。
+- 结论：草案交付；实现方案待用户确认。
 
 ## 解密与提交记录（2026-12-02）
 
