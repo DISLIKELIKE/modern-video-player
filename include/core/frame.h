@@ -8,10 +8,10 @@ extern "C" {
 #include <cstdint>
 #include <vector>
 
+#include "core/timeline_serial.h"
+
 namespace vp::core {
 
-using TimelineSerial = uint64_t;
-constexpr TimelineSerial kInvalidTimelineSerial = 0;
 
 /// 视频帧封装；拥有一个 `AVFrame` 并附带时间戳、时长等调度元数据。
 struct VideoFrame {

@@ -202,6 +202,8 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-07 | T29~T36 统一验证 | 提交前验证 | 全量 CTest 两配置 18/18；回归两配置 SIGNATURE IDENTICAL；17 样本 PASS |
+| 2026-12-07 | T36 公开头文件隔离 FFmpeg：拆出 player_types/renderer_types/timeline_serial/scheduler_policies，video_player.h 前置声明 PlayerCore，新增 mvp_public_header_check | 第 9 项（方案 A） | 构建 0 警告；变异检查有效；非播放 CTest 11/11 |
 | 2026-12-07 | T35 Logger：shared_mutex 隔离写日志与 shutdown，标志改原子；新增 CTest core_logger_shutdown | 第 4 项（方案 A） | 旧 Logger 基线 20/20；修改后两配置各 50/50 |
 | 2026-12-07 | T34 插件纯 C ABI（版本 2）、库租约延迟卸载、同名拒绝；示例插件改 C；新增 CTest plugin_lifecycle | 第 3 项（方案 B） | 构建 0 警告；非播放 CTest 10/10；--plugin-check 与基线一致 |
 | 2026-12-07 | T33 codec 锁改 std::mutex，解码失败移到锁外处理 | 第 2 项（方案 B） | 构建 0 警告；非播放 CTest 9/9 |
@@ -1083,6 +1085,25 @@
 - 测试：新增 `tests/logger_shutdown_tests.cpp` 与 CTest `core_logger_shutdown`：8 线程各写 5000 条，累计约 400 条时调用 `shutdown`（输出 `overlapped=true` 证明边写边关），检查关闭后标记日志出现在标准输出且无 `result=FAIL`。
 - 过程记录：首版测试无限写，每次输出约 900 万行，CTest 正则匹配失效导致误判 20/20 失败（程序本身退出 0 且 PASS），并非旧 Logger 卡死；改为限量后，旧 Logger 基线 20/20 通过（竞争不可观测），修改后 Debug/Release 各 50/50 通过。
 - 未验证：MSVC 无 TSan，竞争消除仅有代码分析依据。
+
+## T36 公开头文件隔离 FFmpeg（2026-12-07，第 9 项）
+
+- 用户确认：方案 A（只隔离公开门面 `video_player.h`，不对 `PlayerCore` 做 Pimpl）；`VideoPlayer` 仅前置声明 `PlayerCore`，不另建 Impl。
+- 修改前：`video_player.h` 经 `core/player_core.h`（自身含 avcodec/channel_layout，并经 `demuxer.h`、`core/frame.h` 引入 avformat、avutil）把 FFmpeg 带给 13 个包含者。
+- 修改：
+  1. 新增无 FFmpeg 的类型头（内容原样移出，命名空间不变）：`include/core/player_types.h`（PlaybackState…DiagnosticsSnapshot，自 `player_core.h`）、`include/render/renderer_types.h`（VideoRendererType…RendererDiagnostics，自 `video_renderer.h`）、`include/core/timeline_serial.h`（自 `frame.h`）、`include/core/scheduler_policies.h`（3 个调度策略枚举，自 `scheduler.h`）；原头文件改为包含它们。
+  2. `include/video_player.h` 去掉 `core/player_core.h`，前置声明 `vp::core::PlayerCore`；10 个内联字幕方法移入 `src/video_player.cpp`，签名与行为不变。
+  3. `include/core/player_core.h` 首行注明为内部头。`src/app/playback_application.cpp` 补包含 `core/playback_strategy.h`（原为间接获得）。
+  4. 新增 `tests/public_header_check.cpp` 与构建目标 `mvp_public_header_check`：只给项目 `include` 目录、不链接 `mvp_core`。
+- 验证：构建 0 警告；检查目标的 include 目录不含 FFmpeg；变异检查：临时向 `player_types.h` 加入 `libavutil/frame.h`，检查目标以 C1083 失败，随后从原样备份恢复并重新构建通过；非播放 CTest 11/11。
+
+## T29~T36 统一验证（2026-12-07，用户授权 AI 执行会弹窗的测试）
+
+- 全量 CTest：Debug、Release 均 18/18 通过（`logs/t36-ctest-full-*.txt`）。
+- 回归：`logs/after-T36-Debug.txt`、`logs/after-T36-Release.txt` 与 `logs/refactor-baseline.txt` 比对均 `SIGNATURE IDENTICAL`。
+- 17 样本：`tools\run_all_checks.ps1` 退出 0，17 行无 FAIL（`logs/t36-samples.txt`）。
+- 运行后仓库 `config/player_settings.ini` 仍为 5 个节、45 个键。
+- 待用户人工确认：交互播放中调音量后按 Q 退出，设置生效且写回后仍为分节格式；日志可见 `[配置][加载] 完成；…节数=5` 与 `[配置][保存] 完成`。
 
 ## 解密与提交记录（2026-12-02）
 

@@ -18,6 +18,7 @@
 #include "app/playlist_inputs.h"
 #include "app/subtitle_policy_text.h"
 #include "config/settings_manager.h"
+#include "core/playback_strategy.h"
 #include "input/playback_input_source.h"
 #include "logger.h"
 #include "platform/platform_capabilities.h"

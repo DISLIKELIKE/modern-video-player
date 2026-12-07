@@ -10,8 +10,16 @@
 #include <vector>
 
 #include "core/control_mailbox.h"
-#include "core/player_core.h"
+#include "core/player_types.h"
+#include "input/hotkey_manager.h"
+#include "render/renderer_types.h"
+#include "subtitle/embedded_subtitle_loader.h"
 #include "subtitle/subtitle_parser.h"
+
+// Public facade: must not pull in FFmpeg headers (checked by mvp_public_header_check).
+namespace vp::core {
+class PlayerCore;
+}  // namespace vp::core
 
 namespace vp {
 
@@ -99,36 +107,16 @@ public:
     bool hasExternalSubtitle() const;
     const std::string& externalSubtitlePath() const;
     size_t externalSubtitleCount() const;
-    std::vector<subtitle::EmbeddedSubtitleTrackInfo> embeddedSubtitleTracks() const {
-        return core_player_->embeddedSubtitleTracks();
-    }
-    int selectedEmbeddedSubtitleStreamIndex() const {
-        return core_player_->selectedEmbeddedSubtitleStreamIndex();
-    }
-    bool selectEmbeddedSubtitleStream(int stream_index) {
-        return core_player_->selectEmbeddedSubtitleStream(stream_index);
-    }
-    bool cycleEmbeddedSubtitleTrack(int direction) {
-        return core_player_->cycleEmbeddedSubtitleTrack(direction);
-    }
-    void setPreferredEmbeddedSubtitleStreamIndex(int stream_index) {
-        core_player_->setPreferredEmbeddedSubtitleStreamIndex(stream_index);
-    }
-    int preferredEmbeddedSubtitleStreamIndex() const {
-        return core_player_->preferredEmbeddedSubtitleStreamIndex();
-    }
-    void setEmbeddedSubtitleSelectionPolicy(const subtitle::EmbeddedSubtitleSelectionPolicy& policy) {
-        core_player_->setEmbeddedSubtitleSelectionPolicy(policy);
-    }
-    subtitle::EmbeddedSubtitleSelectionPolicy embeddedSubtitleSelectionPolicy() const {
-        return core_player_->embeddedSubtitleSelectionPolicy();
-    }
-    std::string activeSubtitleSourcePath() const {
-        return core_player_->activeSubtitleSourcePath();
-    }
-    size_t activeSubtitleItemCount() const {
-        return core_player_->activeSubtitleItemCount();
-    }
+    std::vector<subtitle::EmbeddedSubtitleTrackInfo> embeddedSubtitleTracks() const;
+    int selectedEmbeddedSubtitleStreamIndex() const;
+    bool selectEmbeddedSubtitleStream(int stream_index);
+    bool cycleEmbeddedSubtitleTrack(int direction);
+    void setPreferredEmbeddedSubtitleStreamIndex(int stream_index);
+    int preferredEmbeddedSubtitleStreamIndex() const;
+    void setEmbeddedSubtitleSelectionPolicy(const subtitle::EmbeddedSubtitleSelectionPolicy& policy);
+    subtitle::EmbeddedSubtitleSelectionPolicy embeddedSubtitleSelectionPolicy() const;
+    std::string activeSubtitleSourcePath() const;
+    size_t activeSubtitleItemCount() const;
     void setSubtitleEnabled(bool enabled);
     bool isSubtitleEnabled() const;
     bool toggleSubtitleEnabled();

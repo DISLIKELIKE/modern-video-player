@@ -11,6 +11,7 @@
 #include "core/clock.h"
 #include "core/frame.h"
 #include "core/frame_queue.h"
+#include "core/scheduler_policies.h"
 
 namespace vp::core {
 
@@ -49,25 +50,6 @@ enum class SchedulerPipelinePhase {
     Seeking,
     Draining,
     Flushing
-};
-
-enum class SchedulerEndedPolicy {
-    StopOutput,
-    HoldLastFrame,
-    HoldLastFrameNoClockSync
-};
-
-enum class SchedulerClockPolicy {
-    UseClockSource,
-    AudioMaster,
-    VideoMaster,
-    SystemMonotonic
-};
-
-enum class SchedulerAudioMasterPolicy {
-    Disabled,
-    SoftWhenAudioReady,
-    RequireBufferedAudio
 };
 
 struct SchedulerControlSnapshot {

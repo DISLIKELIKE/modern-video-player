@@ -8,10 +8,51 @@
 #include <utility>
 
 #include "logger.h"
+#include "core/player_core.h"
 #include "decoder/decoder_factory.h"
 #include "subtitle/subtitle_parser.h"
 
 namespace vp {
+
+std::vector<subtitle::EmbeddedSubtitleTrackInfo> VideoPlayer::embeddedSubtitleTracks() const {
+    return core_player_->embeddedSubtitleTracks();
+}
+
+int VideoPlayer::selectedEmbeddedSubtitleStreamIndex() const {
+    return core_player_->selectedEmbeddedSubtitleStreamIndex();
+}
+
+bool VideoPlayer::selectEmbeddedSubtitleStream(int stream_index) {
+    return core_player_->selectEmbeddedSubtitleStream(stream_index);
+}
+
+bool VideoPlayer::cycleEmbeddedSubtitleTrack(int direction) {
+    return core_player_->cycleEmbeddedSubtitleTrack(direction);
+}
+
+void VideoPlayer::setPreferredEmbeddedSubtitleStreamIndex(int stream_index) {
+    core_player_->setPreferredEmbeddedSubtitleStreamIndex(stream_index);
+}
+
+int VideoPlayer::preferredEmbeddedSubtitleStreamIndex() const {
+    return core_player_->preferredEmbeddedSubtitleStreamIndex();
+}
+
+void VideoPlayer::setEmbeddedSubtitleSelectionPolicy(const subtitle::EmbeddedSubtitleSelectionPolicy& policy) {
+    core_player_->setEmbeddedSubtitleSelectionPolicy(policy);
+}
+
+subtitle::EmbeddedSubtitleSelectionPolicy VideoPlayer::embeddedSubtitleSelectionPolicy() const {
+    return core_player_->embeddedSubtitleSelectionPolicy();
+}
+
+std::string VideoPlayer::activeSubtitleSourcePath() const {
+    return core_player_->activeSubtitleSourcePath();
+}
+
+size_t VideoPlayer::activeSubtitleItemCount() const {
+    return core_player_->activeSubtitleItemCount();
+}
 
 /// 创建 facade，并把 PlayerCore 状态同步到本层缓存。
 VideoPlayer::VideoPlayer() : core_player_(std::make_unique<core::PlayerCore>()) {
