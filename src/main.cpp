@@ -426,6 +426,7 @@ void printUsage(const char* program_name) {
               << std::endl;
 
     std::cout << "       " << program_name << " --forced-failsession-check <media_file> [sample_ms]" << std::endl;
+    std::cout << "       " << program_name << " --device-lost-check <media_file> [sample_ms]" << std::endl;
 
     std::cout << "       " << program_name << " --d3d11-diagnostics" << std::endl;
     std::cout << "       " << program_name << " --d3d11-hdr-output-check <media_file> [sample_ms]" << std::endl;
@@ -1185,6 +1186,21 @@ int main(int argc, char* argv[]) {
         }
 
         return runForcedFailSessionCheck(argv[2], sample_ms) ? 0 : 2;
+
+    }
+
+    if (argc >= 2 && std::string(argv[1]) == "--device-lost-check") {
+
+        int sample_ms = 4000;
+        if ((argc != 3 && argc != 4) || (argc == 4 && !tryParseInt(argv[3], sample_ms))) {
+
+            printUsage(argv[0]);
+
+            return 1;
+
+        }
+
+        return runDeviceLostCheck(argv[2], sample_ms) ? 0 : 2;
 
     }
 

@@ -134,6 +134,7 @@ public:
     void resetDiagnostics() override;
     bool supportsNativeFrameFormat(AVPixelFormat format) const override;
     NativeDeviceView nativeDeviceView() const override;
+    bool deviceLost(std::string* detail) const override;
     const char* rendererBackendName() const override;
 
 private:

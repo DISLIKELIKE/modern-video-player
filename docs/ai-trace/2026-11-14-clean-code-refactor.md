@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-07 | T28 第一档：D3D11 Present 设备丢失检测→fail-session；新增 deviceLost()、MVP_FORCE_RENDER_DEVICE_LOST 注入、--device-lost-check 与 CTest player_device_lost；解密 3 个封装态文件 | 用户选择第一档并确认方案 | 构建 0 警告；CTest 13/13；回归一致；17 样本 PASS；真实 TDR 待用户验证 |
 | 2026-12-07 | T27 实现 mvp_player.dll（C ABI）；VideoPlayer 新增 hasEnded/hasFailed/lastErrorMessage；新增纯 C CTest sdk_c_api | 用户确认实现方案 | 构建 0 警告；CTest 12/12；12 个导出；回归一致；17 样本 PASS |
 | 2026-12-07 | T27 新增纯 C SDK 头文件草案 include/mvp_sdk/mvp_player.h（未实现、未改 CMake） | 按计划（交付后停止） | C11/C++17/导出模式 /W4 /WX 编译通过 |
 | 2026-12-04 | T26 接入：nativeDeviceHandle 替换为 nativeDeviceView；HwDeviceFactory 按 kind 校验；登记 T28 设备丢失任务 | 用户确认设计 | 构建 0 警告；CTest 11/11；三渲染器设备共享新旧一致；回归一致；17 样本 PASS |
@@ -879,6 +880,56 @@
 - 来源：T26 设计第 4 问，用户确认另立任务。
 - 现状证据：`src/` 中无 `DXGI_ERROR_DEVICE_REMOVED`/`DXGI_ERROR_DEVICE_RESET`/`GetDeviceRemovedReason` 处理；`display.cpp` 仅对 SDL 渲染器处理 `SDL_RENDER_DEVICE_RESET`。
 - 待定方向：D3D11 渲染器 `Present`/绘制返回设备移除时记录 `GetDeviceRemovedReason`，经现有 fail-session 路径让 PlayerCore 同时重建渲染器与解码器；OpenGL interop 设备同理。需先确定复现手段（如 `dxcap -forcetdr` 或驱动重置）后再提交方案审核。
+
+### T28 第一档方案：设备丢失失败可见（2026-12-07，待用户审核，未实施）
+
+- 用户选择：第一档——检测、记录原因、走现有 fail-session 关闭播放；不自动恢复。
+- 代码事实：
+  - 唯一 `Present` 调用：`src/render/d3d11_video_renderer.cpp` `Impl::renderLocked()`（约 4721 行），失败只 `present_failures_++` 并返回 false；`renderLocked()` 的 4 个调用者（`present()`、`clear()`、`redrawIfPaused()` 等）都丢弃返回值。
+  - `PlayerCore::renderFrame()`（约 8123 行）调用 `video_renderer_->renderFrame(frame); video_renderer_->present();`，`present()` 为 `void`，无法得知失败。
+  - 现有 fail-session：`handleRuntimeFailure(code, message, reason, FailureRecoveryPolicy::FailSession)` → 下一次 pump 的 `serviceDeferredStop` 释放会话、`SessionState::Failed`、`emitError`；`VideoPlayer::hasFailed()`/`lastErrorMessage()` 与 SDK `MVP_STATE_FAILED`/`last_error` 已接在 `emitError` 上（T27）。
+  - 现有注入先例：`MVP_FORCE_FAIL_SESSION_ON_VIDEO_DECODE` 环境变量 + `--forced-failsession-check`。
+- 方案：
+  1. `IVideoRenderer` 新增 `virtual bool deviceLost(std::string* detail) const { return false; }`（默认不丢失；不改 `present()` 签名，避免改 5 个渲染器）。
+  2. D3D11 渲染器：`renderLocked()` 中 `Present` 返回 `DXGI_ERROR_DEVICE_REMOVED`/`DXGI_ERROR_DEVICE_RESET`，或 `device_->GetDeviceRemovedReason()` 非 `S_OK` 时，置 `device_lost_` 原子标记并保存 `hr` 与 `GetDeviceRemovedReason()`；首次 Error 日志 `[D3D11渲染][设备丢失] Present失败；hr=0x...；removed_reason=0x...`；之后跳过绘制直接返回，避免对失效设备反复调用。`deviceLost()` 返回该标记与文本。`close()` 清除标记。
+  3. OpenGL 渲染器：interop 路径已有 `disableNativeInterop` 降级为拷回，且 GL 呈现不经 DXGI，本档**不改**；其共享的 D3D11 设备丢失时，解码侧 `avcodec_send_packet/receive_frame` 会失败，走现有解码失败处理（停播或 fail-session）——记为已知限制。
+  4. `PlayerCore::renderFrame()`：`present()` 之后查询 `video_renderer_->deviceLost(&detail)`，为真时调用 `handleRuntimeFailure(ErrorCode::DisplayInitFailed, "显卡设备丢失：" + detail, "render device lost", FailSession)` 并返回 false；只触发一次（`handleRuntimeFailure` 内 `armDeferredFailSession` 已去重）。
+  5. 测试注入：D3D11 渲染器读取环境变量 `MVP_FORCE_RENDER_DEVICE_LOST=1`，在第 N（=30）次 Present 后把结果视为 `DXGI_ERROR_DEVICE_REMOVED`（不真正破坏设备）；新增诊断 `--device-lost-check <media>`，模式同 `--forced-failsession-check`：期望 `runtime_failure_fail_sessions>=1`、播放停止、`VideoPlayer::hasFailed()` 为真、`lastErrorMessage()` 含“设备丢失”、非法状态转换为 0。并加入 CTest `player_device_lost`。
+- 验收：Debug/Release 0 警告；新 CTest 通过；既有 CTest、回归签名、17 样本不变；（可选、需用户同意）真实 TDR：`dxcap -forcetdr` 时播放器停播、日志含 `removed_reason`、进程不崩溃。
+- 不在范围内：自动重建与续播（第二档）、OpenGL/Vulkan/SDL 渲染器的设备丢失检测、SDL `SDL_RENDER_DEVICE_RESET` 现有处理。
+- 待确认项：
+  1. 新增 `IVideoRenderer::deviceLost()` 虚函数（新增，不改既有声明）是否认可？
+  2. 测试注入环境变量与 `--device-lost-check` 诊断命令是否认可？
+  3. 真实 TDR 验证是否在本机执行（会导致全屏闪黑数秒）？
+
+### T28 第一档实施（2026-12-07）
+
+- 用户确认：三项待确认均“可以”。
+- 修改：
+  1. `include/render/video_renderer.h`：新增 `virtual bool deviceLost(std::string* detail) const { return false; }`（只新增）。
+  2. `include/render/d3d11_video_renderer.h`、`src/render/d3d11_video_renderer.cpp`：
+     - `renderLocked()` 中 `Present` 返回 `DXGI_ERROR_DEVICE_REMOVED`/`DXGI_ERROR_DEVICE_RESET` 时，记录 `hr` 与 `GetDeviceRemovedReason()`，置 `device_lost_`，Error 日志 `[D3D11渲染][设备丢失]`；之后 `renderLocked()` 入口直接返回，不再向失效设备提交。
+     - `deviceLost()` 返回标记与详情（详情在 `render_mutex_` 下读写）。`close()` 清除标记；`init()` 成功后读 `MVP_FORCE_RENDER_DEVICE_LOST`，启用时第 30 次 Present 后将结果视为 `DXGI_ERROR_DEVICE_REMOVED`（Warning 日志标明测试注入，不破坏真实设备）。
+  3. `src/core/player_core.cpp` `renderFrame()`：`present()` 后查询 `deviceLost()`；为真且尚无挂起的失败会话时，Error 日志 `[播放核心][设备丢失]` 并 `handleRuntimeFailure(DisplayInitFailed, "render device lost: <详情>", "render device lost", FailSession)`；已挂起则直接返回，避免重复计数。
+  4. `include/diagnostics/serial_checks.h`、`src/diagnostics/serial_checks.cpp`：新增 `runDeviceLostCheck()`——强制 `MVP_RENDERER_BACKEND=d3d11` 与注入变量，播放并 pump，期望：渲染器为 D3D11、已进入播放、`hasFailed()`、播放停止、`lastErrorMessage()` 含 `render device lost`、`runtime_failure_fail_sessions == 1`、非法状态转换为 0。
+  5. `src/main.cpp`：新增 `--device-lost-check <media_file> [sample_ms]` 分发与用法行。
+  6. `CMakeLists.txt`：`if(WIN32)` 下新增 CTest `player_device_lost`（匹配 `device-lost-check.result=PASS`）。
+- 加密处理（含解密）：`include/diagnostics/serial_checks.h`、`src/diagnostics/serial_checks.cpp`、`src/main.cpp` 开工时磁盘为 `%TSD-Header-###%` 封装态（最后修改提交 `817495a`；`git hash-object` 与 `HEAD` blob 一致，说明内容未变、仅磁盘被封装）。按 AGENTS 第 12.5 节：密文备份至 `encrypted-originals/<原路径>`（复查头为 `%TSD`，目录已忽略）；明文由 `git cat-file -p <HEAD blob>` 取到 `tmp/t28/*.txt`，`git hash-object --no-filters` 与 HEAD 一致；编辑后连同其余 4 个文件经校验（BOM 与原文件一致、无 CRLF）Move-Item 落位，7 个文件落位后头均非 `%TSD-Header-###%`。
+
+| 文件 | 解密前 | 解密后 |
+| --- | --- | --- |
+| include/diagnostics/serial_checks.h | `%TSD`，8192 字节 | 明文，无 BOM，LF |
+| src/diagnostics/serial_checks.cpp | `%TSD` | 明文，无 BOM，LF |
+| src/main.cpp | `%TSD` | 明文，BOM，LF |
+
+- 日志：渲染层 Error（hr、removed_reason、已提交帧数）；核心层 Error（渲染器、详情）；随后沿用现有 `deferred fail-session armed`、`session_state -> Failed`、`PlayerCore error` 日志；注入启用时 Warning。
+- 边界：已覆盖——Present 返回设备移除；失败会话已挂起时重复检测；close 后重开清除标记；正常 D3D11 播放不误报（`--performance-log-check` 日志无 `removed_reason`）。未覆盖——OpenGL/Vulkan/SDL 渲染器（不在范围）、绘制调用中途设备失效（D3D11 绘制调用无返回值，失效将在随后的 Present 暴露）。
+- 验证：
+  - CMake 配置退出 0；Debug/Release 构建 0 警告 0 错误；CTest 两配置 13/13（新增 `player_device_lost` 通过）。
+  - Release `--device-lost-check juren-30s.mp4`：退出 0，报告 renderer=D3D11、failed=true、stopped_after_failure=true、message_ok=true、fail_sessions=1、illegal_transition_total=0、result=PASS；日志可见 `Present hr=0x887A0005 removed_reason=0x887A0005 (forced ...)`、`deferred fail-session armed reason=render device lost`。
+  - 回归 `logs/after-T28-Debug.txt`/`-Release.txt` 均 `SIGNATURE IDENTICAL`；17 样本 17/17 PASS；原有 `--forced-failsession-check ... 2200` 退出 0。
+  - 真实 TDR（`dxcap -forcetdr`）：**待用户验证**。需本机安装 Windows“图形工具”可选功能，执行时全屏闪黑。步骤：以 D3D11 渲染器播放 `juren-30s.mp4`，另开管理员终端执行 `dxcap -forcetdr`；预期播放器停播不崩溃、日志含 `[D3D11渲染][设备丢失]` 与非 forced 的 `removed_reason`。
+- 结论：通过（模拟注入层次）；真实 TDR 待用户验证。
 
 ## T27 DLL SDK 头文件草案（2026-12-07）
 

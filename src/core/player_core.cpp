@@ -8124,6 +8124,25 @@ bool PlayerCore::renderFrame(VideoFrame&& frame) {
 
     video_renderer_->present();
 
+    std::string device_lost_detail;
+    if (video_renderer_->deviceLost(&device_lost_detail)) {
+
+        {
+            // 失败会话已挂起时不重复上报，避免计数膨胀。
+            std::lock_guard<std::mutex> lock(deferred_fail_session_mutex_);
+            if (deferred_fail_session_.pending) {
+                return false;
+            }
+        }
+        LOG_ERROR("[播放核心][设备丢失] 渲染设备失效，转入会话失败；渲染器=" << startup_selected_renderer_
+                  << "；详情=" << device_lost_detail << "；结果=失败");
+        return handleRuntimeFailure(ErrorCode::DisplayInitFailed,
+                                    ("render device lost: " + device_lost_detail).c_str(),
+                                    "render device lost",
+                                    FailureRecoveryPolicy::FailSession);
+
+    }
+
     updateLastRenderedFrame(frame);
 
     if (frame.duration > 0.0) {

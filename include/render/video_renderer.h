@@ -115,6 +115,12 @@ public:
         return {};
     }
 
+    // 返回 true 表示底层图形设备已失效，只能重建；detail 可为空。
+    virtual bool deviceLost(std::string* detail) const {
+        (void)detail;
+        return false;
+    }
+
     virtual RendererDiagnostics getDiagnostics() const {
         return {};
     }

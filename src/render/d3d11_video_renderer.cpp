@@ -2381,6 +2381,7 @@ public:
     void resetDiagnostics();
     bool supportsNativeFrameFormat(AVPixelFormat format) const;
     NativeDeviceView nativeDeviceView() const;
+    bool deviceLost(std::string* detail) const;
 
 private:
     struct SubtitleBitmapCacheEntry {
@@ -2572,6 +2573,9 @@ private:
     std::atomic<uint64_t> present_failures_{0};
     std::atomic<uint64_t> present_time_us_total_{0};
     std::atomic<uint64_t> present_time_us_max_{0};
+    std::atomic<bool> device_lost_{false};
+    std::string device_lost_detail_;  // 仅在 render_mutex_ 内读写
+    uint64_t forced_device_lost_after_presents_{0};
 };
 bool D3D11VideoRenderer::Impl::init(const VideoRendererConfig& config) {
     close();
@@ -2615,6 +2619,11 @@ bool D3D11VideoRenderer::Impl::init(const VideoRendererConfig& config) {
         close();
         return false;
     }
+    forced_device_lost_after_presents_ = platform::envFlagEnabled("MVP_FORCE_RENDER_DEVICE_LOST") ? 30 : 0;
+    if (forced_device_lost_after_presents_ > 0) {
+        LOG_WARNING("[D3D11渲染][测试注入] MVP_FORCE_RENDER_DEVICE_LOST 已启用；第 " << forced_device_lost_after_presents_
+                    << " 次 Present 后模拟设备丢失");
+    }
     initialized_ = true;
     LOG_INFO("Native D3D11 renderer initialized: window=" << width_.load() << "x" << height_.load());
     return true;
@@ -2623,6 +2632,9 @@ bool D3D11VideoRenderer::Impl::init(const VideoRendererConfig& config) {
 void D3D11VideoRenderer::Impl::close() {
     std::lock_guard<std::mutex> render_lock(render_mutex_);
     initialized_ = false;
+    device_lost_.store(false);
+    device_lost_detail_.clear();
+    forced_device_lost_after_presents_ = 0;
     event_thread_id_ = std::thread::id{};
     event_thread_guard_reported_.store(false);
     frame_available_ = false;
@@ -4614,7 +4626,7 @@ void D3D11VideoRenderer::Impl::drawSubtitleLocked(const ControlLayout& layout) {
     }
 }
 bool D3D11VideoRenderer::Impl::renderLocked() {
-    if (!initialized_ || !swap_chain_ || !render_target_view_ || minimized_.load()) {
+    if (device_lost_.load() || !initialized_ || !swap_chain_ || !render_target_view_ || minimized_.load()) {
         return false;
     }
     updateHdrPresentationLocked(frame_available_ ? current_frame_ : nullptr);
@@ -4718,12 +4730,27 @@ bool D3D11VideoRenderer::Impl::renderLocked() {
     drawSubtitleLocked(layout);
 
     const auto present_start = std::chrono::steady_clock::now();
-    const HRESULT hr = swap_chain_->Present(1, 0);
-    present_count_.fetch_add(1);
+    HRESULT hr = swap_chain_->Present(1, 0);
+    const uint64_t presents = present_count_.fetch_add(1) + 1;
     updatePresentTiming(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - present_start).count()));
+    const bool forced = forced_device_lost_after_presents_ > 0 && presents >= forced_device_lost_after_presents_;
+    if (forced) {
+        hr = DXGI_ERROR_DEVICE_REMOVED;
+    }
     if (FAILED(hr)) {
         present_failures_.fetch_add(1);
+    }
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+        const HRESULT removed_reason = forced ? DXGI_ERROR_DEVICE_REMOVED : device_->GetDeviceRemovedReason();
+        std::ostringstream detail;
+        detail << "Present hr=0x" << std::hex << std::uppercase << static_cast<unsigned long>(hr)
+               << " removed_reason=0x" << static_cast<unsigned long>(removed_reason)
+               << (forced ? " (forced by MVP_FORCE_RENDER_DEVICE_LOST)" : "");
+        device_lost_detail_ = detail.str();
+        device_lost_.store(true);
+        LOG_ERROR("[D3D11渲染][设备丢失] 显卡设备已失效，停止绘制；" << device_lost_detail_
+                  << "；已提交帧数=" << presents << "；结果=失败");
     }
     return SUCCEEDED(hr);
 }
@@ -5091,6 +5118,16 @@ NativeDeviceView D3D11VideoRenderer::Impl::nativeDeviceView() const {
     }
     return {NativeDeviceKind::D3D11, device_.Get()};
 }
+bool D3D11VideoRenderer::Impl::deviceLost(std::string* detail) const {
+    if (!device_lost_.load()) {
+        return false;
+    }
+    if (detail) {
+        std::lock_guard<std::mutex> render_lock(render_mutex_);
+        *detail = device_lost_detail_;
+    }
+    return true;
+}
 
 D3D11VideoRenderer::D3D11VideoRenderer() : impl_(std::make_unique<Impl>()) {}
 D3D11VideoRenderer::~D3D11VideoRenderer() = default;
@@ -5135,6 +5172,7 @@ RendererDiagnostics D3D11VideoRenderer::getDiagnostics() const { return impl_->g
 void D3D11VideoRenderer::resetDiagnostics() { impl_->resetDiagnostics(); }
 bool D3D11VideoRenderer::supportsNativeFrameFormat(AVPixelFormat format) const { return impl_->supportsNativeFrameFormat(format); }
 NativeDeviceView D3D11VideoRenderer::nativeDeviceView() const { return impl_->nativeDeviceView(); }
+bool D3D11VideoRenderer::deviceLost(std::string* detail) const { return impl_->deviceLost(detail); }
 const char* D3D11VideoRenderer::rendererBackendName() const { return "D3D11"; }
 
 }  // namespace vp::render

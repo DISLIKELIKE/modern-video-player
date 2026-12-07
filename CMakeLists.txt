@@ -588,6 +588,12 @@ if(BUILD_TESTING)
                 "${CMAKE_SOURCE_DIR}/juren-30s.mp4")
     set_tests_properties(player_playlist_flow PROPERTIES
         PASS_REGULAR_EXPRESSION "playlist-flow-check\\.result=PASS" TIMEOUT 60)
+    if(WIN32)
+        add_test(NAME player_device_lost
+            COMMAND $<TARGET_FILE:${PROJECT_NAME}> --device-lost-check "${CMAKE_SOURCE_DIR}/juren-30s.mp4")
+        set_tests_properties(player_device_lost PROPERTIES
+            PASS_REGULAR_EXPRESSION "device-lost-check\\.result=PASS" TIMEOUT 60)
+    endif()
     add_test(NAME player_probe_missing_audio
         COMMAND $<TARGET_FILE:${PROJECT_NAME}> --probe-file "${CMAKE_SOURCE_DIR}/samples/source/base_h264_aac.mp4" --json)
     set_tests_properties(player_probe_missing_audio PROPERTIES

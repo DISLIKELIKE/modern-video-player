@@ -528,4 +528,65 @@ bool runForcedFailSessionCheck(const std::string& media_file, int sample_ms) {
     return result;
 }
 
+bool runDeviceLostCheck(const std::string& media_file, int sample_ms) {
+    const std::string p = "device-lost-check";
+    if (!isRegularFile(media_file) || sample_ms < 1000) {
+        std::cout << p << ".path=" << media_file << std::endl;
+        std::cout << p << ".sample_ms=" << sample_ms << std::endl;
+        std::cout << p << ".result=FAIL" << std::endl;
+        return false;
+    }
+
+    ScopedEnvOverride force_renderer("MVP_RENDERER_BACKEND", "d3d11");
+    ScopedEnvOverride force_device_lost("MVP_FORCE_RENDER_DEVICE_LOST", "1");
+
+    VideoPlayer player;
+    const bool open_ok = player.open(media_file);
+    const std::string renderer = open_ok ? player.videoRendererBackendName() : std::string("none");
+
+    bool played = false;
+    bool stopped_after_failure = false;
+    core::DiagnosticsSnapshot diag{};
+    if (open_ok) {
+        player.play();
+        played = player.isPlaying();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(sample_ms);
+        while (std::chrono::steady_clock::now() < deadline) {
+            player.pumpEvents();
+            diag = player.getDiagnosticsSnapshot();
+            if (player.hasFailed() && !player.isPlaying() && !player.isPaused()) {
+                stopped_after_failure = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        diag = player.getDiagnosticsSnapshot();
+    }
+
+    const bool failed = player.hasFailed();
+    const std::string message = player.lastErrorMessage();
+    const bool message_ok = message.find("render device lost") != std::string::npos;
+    const uint64_t illegal_transition_total = illegalTransitionTotal(diag);
+    const bool result = open_ok && renderer == "D3D11" && played && failed && stopped_after_failure && message_ok &&
+                        diag.runtime_failure_fail_sessions == 1 && illegal_transition_total == 0;
+
+    if (open_ok) {
+        player.stop();
+        player.close();
+    }
+
+    std::cout << p << ".path=" << media_file << std::endl;
+    std::cout << p << ".sample_ms=" << sample_ms << std::endl;
+    std::cout << p << ".open_ok=" << boolText(open_ok) << std::endl;
+    std::cout << p << ".renderer=" << renderer << std::endl;
+    std::cout << p << ".played=" << boolText(played) << std::endl;
+    std::cout << p << ".failed=" << boolText(failed) << std::endl;
+    std::cout << p << ".stopped_after_failure=" << boolText(stopped_after_failure) << std::endl;
+    std::cout << p << ".message_ok=" << boolText(message_ok) << std::endl;
+    std::cout << p << ".runtime_failure_fail_sessions=" << diag.runtime_failure_fail_sessions << std::endl;
+    std::cout << p << ".illegal_transition_total=" << illegal_transition_total << std::endl;
+    std::cout << p << ".result=" << (result ? "PASS" : "FAIL") << std::endl;
+    return result;
+}
+
 }  // namespace vp::diagnostics
