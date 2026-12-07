@@ -251,6 +251,7 @@
 - （已修复 2026-12-03）software-video-send-probe 超时分支 detach 的线程引用栈对象。
 - 用户决定不处理：播放结束后进程不自行退出；播放窗口内 Ctrl+C 不退出。
 - （已处理 2026-12-07，T31）saveAppSettings 原 12 个参数签名，已改为接收 `const AppSettings&`。
+- （已核实 2026-12-07，不修改）`--core-playback-behavior-check`、`--ui-interaction-check` 在 Windows 上 FAIL/2 属预期：两者为 Linux 播放门禁（CP-405/CP-406，见 `docs/design/CROSS_PLATFORM_LINUX_MVP_PLAYBACK_GATE_DESIGN_2026-03-26.md`），`src/diagnostics/interaction_checks.cpp` 的总结果要求 `startup_platform == "Linux"`。最近一次 Release 回归中其余功能项全部为 true，仅 `platform_ok=false`。计划文档 T14 把 `--ui-interaction-check` 列为 Windows 验收项属计划笔误；用户决定维持现状。
 - 用户反馈（2026-12-01，T14 人工验证）：
   1. 播放中 Ctrl+C 无反应。复现（控制台附加后 GenerateConsoleCtrlEvent，%TEMP% 工作目录）：旧 Release 3/3 次进程崩溃退出
      （0xC0000005 / 0xC0000409，未写设置文件）；新 Release 1 次 0xC0000409、2 次挂起。两版均未达到“退出码 0”。
