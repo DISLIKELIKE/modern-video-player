@@ -582,6 +582,17 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME core_frame_queue COMMAND mvp_frame_queue_tests)
     set_tests_properties(core_frame_queue PROPERTIES TIMEOUT 30)
+    add_executable(mvp_logger_shutdown_tests tests/logger_shutdown_tests.cpp)
+    target_link_libraries(mvp_logger_shutdown_tests PRIVATE mvp_core)
+    if(MSVC)
+        target_compile_options(mvp_logger_shutdown_tests PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
+    endif()
+    add_test(NAME core_logger_shutdown COMMAND mvp_logger_shutdown_tests)
+    # The marker is logged after shutdown and must reach stdout through the fallback path.
+    set_tests_properties(core_logger_shutdown PROPERTIES
+        PASS_REGULAR_EXPRESSION "\\[INFO\\] \\[GENERAL\\] logger-shutdown-check\\.after_shutdown_marker"
+        FAIL_REGULAR_EXPRESSION "logger-shutdown-check\\.result=FAIL"
+        TIMEOUT 30)
     add_executable(mvp_video_player_control_tests tests/video_player_control_tests.cpp)
     target_link_libraries(mvp_video_player_control_tests PRIVATE mvp_core)
     if(MSVC)

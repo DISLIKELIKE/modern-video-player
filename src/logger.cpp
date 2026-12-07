@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
@@ -13,6 +14,7 @@
 #include <iostream>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -65,12 +67,15 @@ struct ConfigResult {
     std::vector<ConfigNote> notes;
 };
 
+// config and quill_* are written once inside call_once; afterwards only shutdown changes state, under lifecycle_mutex.
 struct LoggerState {
     LoggingConfig config{};
-    bool initialized{false};
+    std::atomic<bool> initialized{false};
     bool backend_started{false};
     bool quill_ready{false};
-    bool shutdown_requested{false};
+    std::atomic<bool> shutdown_requested{false};
+    // Shared by writers, exclusive for shutdown, so the backend never stops mid-write.
+    std::shared_mutex lifecycle_mutex;
 #ifdef USE_QUILL_LOGGING
     quill::Logger* quill_logger{nullptr};
 #endif
@@ -463,7 +468,6 @@ void initializeLogger() {
     auto result = loadLoggingConfig();
     auto& state = globalState();
     state.config = result.config;
-    state.initialized = true;
 
 #ifdef USE_QUILL_LOGGING
     if (state.config.enable_quill) {
@@ -476,27 +480,27 @@ void initializeLogger() {
     for (const auto& note : result.notes) {
         writeToStdStreams(note.severity, "LOGGER", note.message);
     }
+    state.initialized.store(true);
 }
 
 /// 根据运行时状态把日志路由到 Quill 或标准输出后端。
 void dispatchLog(LogSeverity severity, std::string_view category, const std::string& message) {
     auto& state = globalState();
-    if (state.shutdown_requested) {
-        writeToStdStreams(severity, category, message);
-        return;
-    }
-
-    if (!shouldEmit(severity, state.config.min_severity)) {
-        return;
-    }
-
+    {
+        std::shared_lock<std::shared_mutex> lifecycle_lock(state.lifecycle_mutex);
+        if (!state.shutdown_requested.load()) {
+            if (!shouldEmit(severity, state.config.min_severity)) {
+                return;
+            }
 #ifdef USE_QUILL_LOGGING
-    if (state.quill_ready && state.quill_logger != nullptr) {
-        std::string_view safe_category = category.empty() ? std::string_view("GENERAL") : category;
-        QUILL_LOG_DYNAMIC(state.quill_logger, toQuillLevel(severity), "[{}] {}", safe_category, message);
-        return;
-    }
+            if (state.quill_ready && state.quill_logger != nullptr) {
+                std::string_view safe_category = category.empty() ? std::string_view("GENERAL") : category;
+                QUILL_LOG_DYNAMIC(state.quill_logger, toQuillLevel(severity), "[{}] {}", safe_category, message);
+                return;
+            }
 #endif
+        }
+    }
 
     writeToStdStreams(severity, category, message);
 }
@@ -516,19 +520,21 @@ void Logger::init() {
 /// 关闭日志系统并在支持的后端上做资源回收。
 void Logger::shutdown() {
     auto& state = globalState();
-    if (!state.initialized || state.shutdown_requested) {
+    if (!state.initialized.load()) {
         return;
     }
 
-    state.shutdown_requested = true;
+    std::unique_lock<std::shared_mutex> lifecycle_lock(state.lifecycle_mutex);
+    if (state.shutdown_requested.exchange(true)) {
+        return;
+    }
 
 #ifdef USE_QUILL_LOGGING
+    // quill_logger stays valid after stop; writers no longer reach it once shutdown_requested is set.
     if (state.backend_started) {
         quill::Backend::stop();
     }
     state.backend_started = false;
-    state.quill_ready = false;
-    state.quill_logger = nullptr;
 #endif
 }
 

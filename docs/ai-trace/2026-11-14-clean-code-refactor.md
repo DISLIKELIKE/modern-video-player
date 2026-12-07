@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-07 | T35 Logger：shared_mutex 隔离写日志与 shutdown，标志改原子；新增 CTest core_logger_shutdown | 第 4 项（方案 A） | 旧 Logger 基线 20/20；修改后两配置各 50/50 |
 | 2026-12-07 | T34 插件纯 C ABI（版本 2）、库租约延迟卸载、同名拒绝；示例插件改 C；新增 CTest plugin_lifecycle | 第 3 项（方案 B） | 构建 0 警告；非播放 CTest 10/10；--plugin-check 与基线一致 |
 | 2026-12-07 | T33 codec 锁改 std::mutex，解码失败移到锁外处理 | 第 2 项（方案 B） | 构建 0 警告；非播放 CTest 9/9 |
 | 2026-12-07 | T32 删除 FrameQueue::flushed_；ThreadSafeQueue stop/setEof 持锁修丢失唤醒；新增 CTest core_frame_queue | 第 1 项（方案 A+a） | 基线 20 次、修改后 50 次全通过 |
@@ -1073,6 +1074,15 @@
   6. 文档：`doc/07-extensions-and-streaming.md`、`doc/implementation-details/06`、`08`、`09`。
 - 验证：构建 0 警告；非播放 CTest 10/10；日志可见“仍有滤镜实例持有动态库，延迟释放；其他持有者=1”随后“动态库已释放”；`--plugin-check` 输出与回归基线逐项一致。
 - 未覆盖：插件音频滤镜代理（示例插件无音频滤镜）；异工具链构建的插件（以 C 编译示例插件证明接口无 C++ 依赖）。播放流程目前不加载插件。
+
+## T35 Logger 关闭与并发写日志（2026-12-07，第 4 项）
+
+- 并发依据：已读 `LLFC-Concurrency/04-锁管理与读写锁.md`（及前述 03、06）。
+- 修改前问题：`LoggerState` 的 `shutdown_requested/quill_ready/quill_logger/initialized` 为普通字段，`shutdown()` 无同步改写后 `Backend::stop()`；`g_player` 销毁前其线程仍可能写日志，构成数据竞争，并存在“已判定可写、后端随即停止”窗口。
+- 修改（用户选择 A，`src/logger.cpp`）：新增 `std::shared_mutex lifecycle_mutex`（写日志共享锁、`shutdown` 独占锁）；`initialized/shutdown_requested` 改为原子，`initialized` 在初始化全部完成后置位；关闭后不清空 `quill_logger`，写日志线程见已关闭即回退标准输出。
+- 测试：新增 `tests/logger_shutdown_tests.cpp` 与 CTest `core_logger_shutdown`：8 线程各写 5000 条，累计约 400 条时调用 `shutdown`（输出 `overlapped=true` 证明边写边关），检查关闭后标记日志出现在标准输出且无 `result=FAIL`。
+- 过程记录：首版测试无限写，每次输出约 900 万行，CTest 正则匹配失效导致误判 20/20 失败（程序本身退出 0 且 PASS），并非旧 Logger 卡死；改为限量后，旧 Logger 基线 20/20 通过（竞争不可观测），修改后 Debug/Release 各 50/50 通过。
+- 未验证：MSVC 无 TSan，竞争消除仅有代码分析依据。
 
 ## 解密与提交记录（2026-12-02）
 
