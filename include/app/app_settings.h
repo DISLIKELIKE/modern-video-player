@@ -30,18 +30,10 @@ bool parseRendererTypeConfigValue(const std::string& raw_text, render::VideoRend
 // Writes defaults when the file is missing; otherwise clamps loaded values and writes them back to the manager.
 AppSettings loadAppSettings(config::SettingsManager& settings_manager, const std::string& settings_path);
 
+// Clamps values to the same ranges as loadAppSettings before writing.
 void saveAppSettings(config::SettingsManager& settings_manager,
                      const std::string& settings_path,
-                     float volume,
-                     double playback_speed,
-                     double audio_delay_seconds,
-                     double subtitle_delay_seconds,
-                     bool prefer_hardware_decode,
-                     render::VideoRendererType preferred_renderer,
-                     bool resume_last_playlist,
-                     int last_playlist_index,
-                     const subtitle::EmbeddedSubtitleSelectionPolicy& embedded_subtitle_selection_policy,
-                     const input::HotkeyManager& hotkey_manager);
+                     const AppSettings& settings);
 
 // Returns a sibling .ass/.ssa/.srt with the same stem for local files, or empty.
 std::string detectAutoSubtitlePath(const std::string& media_uri);

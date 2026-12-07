@@ -62,18 +62,18 @@ bool runSettingsPersistenceCheck(const std::string& settings_path_override) {
     expected_subtitle_policy.forced_policy = expected_subtitle_forced_policy;
     expected_subtitle_policy.sdh_policy = expected_subtitle_sdh_policy;
 
-    app::saveAppSettings(writer_manager,
-                         check_path_text,
-                         expected_volume,
-                         expected_speed,
-                         expected_audio_delay,
-                         expected_subtitle_delay,
-                         expected_prefer_hardware_decode,
-                         expected_renderer,
-                         expected_resume_last_playlist,
-                         expected_playlist_index,
-                         expected_subtitle_policy,
-                         expected_hotkeys);
+    app::AppSettings expected = initial;
+    expected.volume = expected_volume;
+    expected.playback_speed = expected_speed;
+    expected.audio_delay_seconds = expected_audio_delay;
+    expected.subtitle_delay_seconds = expected_subtitle_delay;
+    expected.prefer_hardware_decode = expected_prefer_hardware_decode;
+    expected.preferred_renderer = expected_renderer;
+    expected.resume_last_playlist = expected_resume_last_playlist;
+    expected.last_playlist_index = expected_playlist_index;
+    expected.embedded_subtitle_selection_policy = expected_subtitle_policy;
+    expected.hotkey_manager = expected_hotkeys;
+    app::saveAppSettings(writer_manager, check_path_text, expected);
 
     config::SettingsManager reader_manager;
     app::AppSettings restored = app::loadAppSettings(reader_manager, check_path_text);

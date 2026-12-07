@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <regex>
+#include <stdexcept>
+
+#include "logger.h"
 
 namespace vp::streaming {
 
@@ -37,14 +40,18 @@ std::string extractAttribute(const std::string& text, const std::string& key) {
     return match[1].str();
 }
 
-/// 解析非负整数属性；非法输入统一回退为 0。
-int parsePositiveInt(const std::string& value) {
+/// 解析非负整数属性；非法或溢出输入回退为 0。
+int parsePositiveInt(const std::string& value, const std::string& context) {
     if (value.empty()) {
         return 0;
     }
     try {
         return std::max(0, std::stoi(value));
-    } catch (...) {
+    } catch (const std::invalid_argument&) {
+        LOG_WARNING("[DASH解析][属性] 数值非法；" << context << "；原始值=" << value << "；结果=回退为0");
+        return 0;
+    } catch (const std::out_of_range&) {
+        LOG_WARNING("[DASH解析][属性] 数值溢出；" << context << "；原始值=" << value << "；结果=回退为0");
         return 0;
     }
 }
@@ -66,7 +73,7 @@ bool DashManifestParser::parse(const std::string& text, DashManifest& manifest) 
         const std::string body = (*it)[2].str();
 
         rep.id = extractAttribute(attributes, "id");
-        rep.bandwidth = parsePositiveInt(extractAttribute(attributes, "bandwidth"));
+        rep.bandwidth = parsePositiveInt(extractAttribute(attributes, "bandwidth"), "字段=bandwidth；Representation=" + rep.id);
         rep.base_url = findFirstTagValue(body, "BaseURL");
 
         const std::regex initialization_regex(R"dash(<Initialization[^>]*sourceURL="([^"]+)")dash", std::regex::icase);

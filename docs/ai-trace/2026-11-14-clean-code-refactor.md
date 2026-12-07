@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-07 | T31 display/audio_player 日志化；saveAppSettings 改收 AppSettings；解析器 catch 收窄；新增 CTest core_parser_fallbacks；解密 settings_checks.cpp | 第 5、10、7 项 | 构建 0 警告；解析回退基线与修改后均 6/6 |
 | 2026-12-07 | T30 删除 VideoFilterChain/AudioFilterChain 及文档引用 | 第 8 项 | 构建 0 警告；无残留引用 |
 | 2026-12-07 | T29 SettingsManager 支持 [section]，保存分节，仓库 INI 转分节；新增 CTest config_settings_manager | 第 6 项 | 构建 0 警告；persistence PASS；键值与 HEAD 一致 |
 | 2026-12-07 | T28 第一档：D3D11 Present 设备丢失检测→fail-session；新增 deviceLost()、MVP_FORCE_RENDER_DEVICE_LOST 注入、--device-lost-check 与 CTest player_device_lost；解密 3 个封装态文件 | 用户选择第一档并确认方案 | 构建 0 警告；CTest 13/13；回归一致；17 样本 PASS；真实 TDR 用户验证通过（停播不崩溃，removed_reason=0x887A0007） |
@@ -1021,6 +1022,18 @@
 - 修改：删除 `include/filters/{video,audio}_filter_chain.h`、`src/filters/{video,audio}_filter_chain.cpp`；`CMakeLists.txt` 删 2 行源；更新 `doc/07-extensions-and-streaming.md`、`docs/design/FILTERS.md`、`docs/workflows/API_COMMENT_COVERAGE_AND_MAINTENANCE.md`、`docs/workflows/API_COMMENT_PROGRESS_SUMMARY.md`（`.monkeycode/`、`docs/plans/`、`docs/ai-trace/`、D3D11 设计文档为历史记录，不改）。
 - 架构依据：已读 `Architecture-Design/90-AI检索入口.md`、`10-架构设计与模式使用规则.md`、`30-反模式与审查清单.md`；仅删除重复实现，不引入抽象。
 - 验证：`git grep` 排除历史记录后无引用；构建 0 警告（含 `sample_logger_plugin`）。
+
+## T31 日志化、saveAppSettings 收参、解析器异常收窄（2026-12-07，第 5、10、7 项合并）
+
+- 第 5 项：`src/display.cpp` 10 处与 `src/audio_player.cpp` 4 处 `std::cout/std::cerr` 改为项目日志。
+  - display：初始化类失败 Error、初始化完成 Info、全屏切换失败与非事件线程调用 Warning；纹理更新失败按用户选择 B：同一纹理连续失败只记首次，恢复时 Info 汇总失败次数（计数器 `texture_update_fail_count_` 仅渲染线程访问，`include/display.h`）。
+  - audio_player：4 处与既有 `LOG_*` 重复，删除；请求采样率/声道并入既有 Info。两文件移除 `<iostream>`。
+- 第 10 项：`saveAppSettings(manager, path, const AppSettings&)` 取代 12 个参数，限幅与写入不变；调用方 `src/app/playback_application.cpp`、`src/diagnostics/settings_checks.cpp` 改为构造 `AppSettings`。
+- 第 7 项：`ass_parser.cpp` 2 处、`srt_parser.cpp`、`hls_manifest_parser.cpp`、`dash_manifest_parser.cpp`、`playlist_manager.cpp` 共 6 处 `catch (...)` 收窄为 `std::invalid_argument`/`std::out_of_range`，回退值不变（用户选择 A）。日志按选择 A：SRT/HLS/DASH Warning（来源、行号或字段、原始值），ASS 颜色/透明度 Debug，播放列表不加日志（`mvp_playlist` 只依赖标准库）。
+  - 先补测试：新增 `tests/parser_fallback_tests.cpp` 与 CTest `core_parser_fallbacks`（6 用例：非法、溢出、有效值；含 `BANDWIDTH=12abc` 现有行为为 12）。修改前运行 6/6 通过作为基线，修改后 6/6 不变；运行时可见 6 条 Warning、26 条 Debug。
+- 加密处理：`src/diagnostics/settings_checks.cpp` 开工时为 `%TSD-Header-###%` 封装态；`git hash-object` 与 HEAD blob 一致，密文备份至 `encrypted-originals/src/diagnostics/settings_checks.cpp`（复查头为 `%TSD`），明文由 `git cat-file -p` 取出且 `git hash-object --no-filters` 与 HEAD 一致，编辑后落位为明文（无 BOM、LF）。
+- 验证：构建 0 警告；非播放 CTest 8/8；`--settings-persistence-check` PASS。
+- 未覆盖：display 各初始化失败分支与纹理更新失败分支需真实设备异常才会触发。
 
 ## 解密与提交记录（2026-12-02）
 

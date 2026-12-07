@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <stdexcept>
 
 namespace vp::playlist {
 
@@ -76,7 +77,9 @@ bool PlaylistManager::loadM3U8(const std::string& file_path) {
             if (comma != std::string::npos) {
                 try {
                     current.duration_seconds = std::stod(line.substr(8, comma - 8));
-                } catch (...) {
+                } catch (const std::invalid_argument&) {
+                    current.duration_seconds = 0.0;
+                } catch (const std::out_of_range&) {
                     current.duration_seconds = 0.0;
                 }
                 current.title = line.substr(comma + 1);

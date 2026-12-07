@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cmath>
 #include <cstring>
-#include <iostream>
 #include <sstream>
 #include <vector>
 
@@ -501,7 +500,7 @@ bool Display::init(int width, int height, const std::string& title) {
     
     sdl_guard_ = platform::SdlSubsystemGuard(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
     if (!sdl_guard_.ok()) {
-        std::cerr << "Error: Could not initialize SDL: " << sdl_guard_.lastError() << std::endl;
+        LOG_ERROR("[SDL渲染][初始化] SDL 子系统初始化失败；结果=失败；原因=" << sdl_guard_.lastError());
         return false;
     }
     
@@ -519,7 +518,8 @@ bool Display::init(int width, int height, const std::string& title) {
     );
     
     if (!window_) {
-        std::cerr << "Error: Could not create SDL window: " << SDL_GetError() << std::endl;
+        LOG_ERROR("[SDL渲染][窗口创建] 创建窗口失败；尺寸=" << width_.load() << "x" << height_.load()
+                  << "；结果=失败；原因=" << SDL_GetError());
         sdl_guard_ = {};
         return false;
     }
@@ -584,13 +584,14 @@ bool Display::init(int width, int height, const std::string& title) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     if (!render_initialized_.load() || !render_init_success_.load()) {
-        std::cerr << "Error: Could not initialize render thread resources" << std::endl;
+        LOG_ERROR("[SDL渲染][初始化] 渲染线程资源初始化失败；已就绪="
+                  << (render_initialized_.load() ? "1" : "0") << "；结果=失败；处理=关闭显示");
         close();
         return false;
     }
     
-    std::cout << "Display initialized: window " << width_.load() << "x" << height_.load()
-              << " (source " << width << "x" << height << ")" << std::endl;
+    LOG_INFO("[SDL渲染][初始化] 完成；窗口=" << width_.load() << "x" << height_.load() << "；源尺寸=" << width
+             << "x" << height << "；结果=成功");
     
     return true;
 }
@@ -689,7 +690,7 @@ bool Display::createRenderer() {
     }
 
     if (!renderer_) {
-        std::cerr << "Error: Could not create SDL renderer: " << SDL_GetError() << std::endl;
+        LOG_ERROR("[SDL渲染][渲染器创建] 创建 SDL renderer 失败（含软件回退）；结果=失败；原因=" << SDL_GetError());
         return false;
     }
 
@@ -719,8 +720,8 @@ bool Display::createTexture(int width, int height, AVPixelFormat format) {
 
     const Uint32 texture_format = sdlTextureFormatForFrame(format);
     if (texture_format == SDL_PIXELFORMAT_UNKNOWN) {
-        std::cerr << "Error: Unsupported SDL texture format for AVPixelFormat " << static_cast<int>(format)
-                  << std::endl;
+        LOG_ERROR("[SDL渲染][纹理创建] 像素格式不支持；AVPixelFormat=" << static_cast<int>(format)
+                  << "；结果=失败");
         return false;
     }
 
@@ -733,7 +734,8 @@ bool Display::createTexture(int width, int height, AVPixelFormat format) {
     );
 
     if (!texture_) {
-        std::cerr << "Error: Could not create SDL texture: " << SDL_GetError() << std::endl;
+        LOG_ERROR("[SDL渲染][纹理创建] 创建纹理失败；尺寸=" << width << "x" << height << "；SDL格式=" << texture_format
+                  << "；结果=失败；原因=" << SDL_GetError());
         return false;
     }
 
@@ -843,10 +845,19 @@ bool Display::updateTexture(const PendingVideoFrame& frame) {
     }
 
     if (ret < 0) {
-        std::cerr << "Error: Could not update texture: " << SDL_GetError() << std::endl;
+        if (++texture_update_fail_count_ == 1) {
+            LOG_WARNING("[SDL渲染][纹理更新] 更新纹理失败；帧尺寸=" << frame.width << "x" << frame.height
+                        << "；AVPixelFormat=" << static_cast<int>(frame.format)
+                        << "；结果=失败；处理=重建纹理；原因=" << SDL_GetError()
+                        << "；说明=连续失败只记本条，恢复后汇总");
+        }
         return false;
     }
 
+    if (texture_update_fail_count_ > 0) {
+        LOG_INFO("[SDL渲染][纹理更新] 已恢复；此前连续失败次数=" << texture_update_fail_count_);
+        texture_update_fail_count_ = 0;
+    }
     return true;
 }
 
@@ -1096,7 +1107,8 @@ void Display::renderLoop() {
             if (ret == 0) {
                 fullscreen_.store(next_fullscreen);
             } else {
-                std::cerr << "Warning: toggle fullscreen failed: " << SDL_GetError() << std::endl;
+                LOG_WARNING("[SDL渲染][全屏切换] 切换失败；目标=" << (next_fullscreen ? "全屏" : "窗口")
+                            << "；结果=失败；原因=" << SDL_GetError());
             }
             updateWindowSizeFromSdl(window_, width_, height_);
             minimized_.store(false);
@@ -1158,7 +1170,7 @@ void Display::renderLoop() {
 void Display::handleEvents() {
     if (event_thread_id_ != std::thread::id{} && event_thread_id_ != std::this_thread::get_id()) {
         if (!event_thread_guard_reported_.exchange(true)) {
-            std::cerr << "Display::handleEvents called from non-event thread; ignoring event pump" << std::endl;
+            LOG_WARNING("[SDL渲染][事件泵] 非事件线程调用 handleEvents；结果=跳过；原因=SDL 事件必须在创建窗口的线程处理；说明=仅报告一次");
         }
         return;
     }

@@ -1,7 +1,11 @@
 ﻿#include "streaming/hls_manifest_parser.h"
 
+#include <algorithm>
 #include <regex>
 #include <sstream>
+#include <stdexcept>
+
+#include "logger.h"
 
 namespace vp::streaming {
 
@@ -31,14 +35,18 @@ std::string extractAttribute(const std::string& text, const std::string& key) {
     return value;
 }
 
-/// 解析非负整数属性；非法输入统一回退为 0。
-int parsePositiveInt(const std::string& value) {
+/// 解析非负整数属性；非法或溢出输入回退为 0。
+int parsePositiveInt(const std::string& value, const char* field) {
     if (value.empty()) {
         return 0;
     }
     try {
         return std::max(0, std::stoi(value));
-    } catch (...) {
+    } catch (const std::invalid_argument&) {
+        LOG_WARNING("[HLS解析][属性] 数值非法；字段=" << field << "；原始值=" << value << "；结果=回退为0");
+        return 0;
+    } catch (const std::out_of_range&) {
+        LOG_WARNING("[HLS解析][属性] 数值溢出；字段=" << field << "；原始值=" << value << "；结果=回退为0");
         return 0;
     }
 }
@@ -74,7 +82,7 @@ bool HlsManifestParser::parse(const std::string& text, HlsManifest& manifest) {
             awaiting_variant_uri = true;
             pending_variant = HlsVariantStream{};
             const std::string attributes = line.substr(std::string("#EXT-X-STREAM-INF:").size());
-            pending_variant.bandwidth = parsePositiveInt(extractAttribute(attributes, "BANDWIDTH"));
+            pending_variant.bandwidth = parsePositiveInt(extractAttribute(attributes, "BANDWIDTH"), "BANDWIDTH");
             pending_variant.codecs = extractAttribute(attributes, "CODECS");
             pending_variant.resolution = extractAttribute(attributes, "RESOLUTION");
             continue;

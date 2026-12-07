@@ -156,6 +156,8 @@ private:
     int texture_width_{0};
     int texture_height_{0};
     Uint32 texture_format_{SDL_PIXELFORMAT_UNKNOWN};
+    // Render thread only.
+    int texture_update_fail_count_{0};
     std::thread render_thread_;
     std::atomic<bool> render_running_{false};
     std::atomic<bool> render_initialized_{false};

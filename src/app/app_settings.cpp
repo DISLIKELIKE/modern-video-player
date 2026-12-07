@@ -232,30 +232,23 @@ AppSettings loadAppSettings(config::SettingsManager& settings_manager, const std
 
 void saveAppSettings(config::SettingsManager& settings_manager,
                      const std::string& settings_path,
-                     float volume,
-                     double playback_speed,
-                     double audio_delay_seconds,
-                     double subtitle_delay_seconds,
-                     bool prefer_hardware_decode,
-                     render::VideoRendererType preferred_renderer,
-                     bool resume_last_playlist,
-                     int last_playlist_index,
-                     const subtitle::EmbeddedSubtitleSelectionPolicy& embedded_subtitle_selection_policy,
-                     const input::HotkeyManager& hotkey_manager) {
-    const float clamped_volume = std::max(0.0f, std::min(1.0f, volume));
-    const double clamped_speed = std::max(0.5, std::min(2.0, playback_speed));
-    const double clamped_audio_delay = std::max(-5.0, std::min(5.0, audio_delay_seconds));
-    const double clamped_subtitle_delay = std::max(-5.0, std::min(5.0, subtitle_delay_seconds));
+                     const AppSettings& settings) {
+    const float clamped_volume = std::max(0.0f, std::min(1.0f, settings.volume));
+    const double clamped_speed = std::max(0.5, std::min(2.0, settings.playback_speed));
+    const double clamped_audio_delay = std::max(-5.0, std::min(5.0, settings.audio_delay_seconds));
+    const double clamped_subtitle_delay = std::max(-5.0, std::min(5.0, settings.subtitle_delay_seconds));
+    const subtitle::EmbeddedSubtitleSelectionPolicy& embedded_subtitle_selection_policy =
+        settings.embedded_subtitle_selection_policy;
 
     settings_manager.setInt("player.volume_percent", static_cast<int>(std::lround(clamped_volume * 100.0f)));
     settings_manager.setDouble("player.playback_speed", clamped_speed);
     settings_manager.setInt("player.audio_delay_ms", static_cast<int>(std::lround(clamped_audio_delay * 1000.0)));
     settings_manager.setInt("player.subtitle_delay_ms",
                             static_cast<int>(std::lround(clamped_subtitle_delay * 1000.0)));
-    settings_manager.setBool("decoder.prefer_hardware_decode", prefer_hardware_decode);
-    settings_manager.setString("renderer.preferred_backend", rendererTypeConfigName(preferred_renderer));
-    settings_manager.setBool("player.resume_last_playlist", resume_last_playlist);
-    settings_manager.setInt("player.last_playlist_index", std::max(0, last_playlist_index));
+    settings_manager.setBool("decoder.prefer_hardware_decode", settings.prefer_hardware_decode);
+    settings_manager.setString("renderer.preferred_backend", rendererTypeConfigName(settings.preferred_renderer));
+    settings_manager.setBool("player.resume_last_playlist", settings.resume_last_playlist);
+    settings_manager.setInt("player.last_playlist_index", std::max(0, settings.last_playlist_index));
     settings_manager.setString("subtitle.preferred_languages",
                                preferredSubtitleLanguagesToConfigValue(
                                    embedded_subtitle_selection_policy.preferred_languages));
@@ -263,7 +256,7 @@ void saveAppSettings(config::SettingsManager& settings_manager,
                                embeddedSubtitleForcedPolicyName(embedded_subtitle_selection_policy.forced_policy));
     settings_manager.setString("subtitle.sdh_policy",
                                embeddedSubtitleSdhPolicyName(embedded_subtitle_selection_policy.sdh_policy));
-    syncHotkeySettings(settings_manager, hotkey_manager);
+    syncHotkeySettings(settings_manager, settings.hotkey_manager);
 
     if (!settings_manager.saveIni(settings_path)) {
         LOG_WARNING("Failed to save settings file: " << settings_path);

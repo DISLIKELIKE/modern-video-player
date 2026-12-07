@@ -6,7 +6,10 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+
+#include "logger.h"
 
 namespace vp::subtitle {
 
@@ -80,7 +83,9 @@ bool SrtParser::parseStream(std::istream& input, const std::string& source_path)
     const SubtitleStyle default_style = makeDefaultSrtStyle();
     std::string line;
     bool first_line = true;
+    size_t line_no = 0;
     while (std::getline(input, line)) {
+        ++line_no;
         if (first_line && line.size() >= 3 &&
             static_cast<unsigned char>(line[0]) == 0xEF &&
             static_cast<unsigned char>(line[1]) == 0xBB &&
@@ -97,7 +102,13 @@ bool SrtParser::parseStream(std::istream& input, const std::string& source_path)
         SubtitleItem item{};
         try {
             item.index = std::stoi(index_line);
-        } catch (...) {
+        } catch (const std::invalid_argument&) {
+            LOG_WARNING("[SRT解析][序号] 序号行非法；来源=" << source_path << "；行号=" << line_no
+                        << "；原始值=" << index_line << "；结果=跳过该行");
+            continue;
+        } catch (const std::out_of_range&) {
+            LOG_WARNING("[SRT解析][序号] 序号溢出；来源=" << source_path << "；行号=" << line_no
+                        << "；原始值=" << index_line << "；结果=跳过该行");
             continue;
         }
 

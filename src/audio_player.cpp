@@ -5,7 +5,6 @@
 #include <cctype>
 #include <cstring>
 #include <cstdlib>
-#include <iostream>
 #include <sstream>
 #include <string>
 
@@ -161,7 +160,6 @@ AudioInitReport AudioPlayer::init(int sample_rate, int channels) {
                     << " strategy=" << last_init_report_.strategy
                     << " elapsed_ms=" << last_init_report_.elapsed_ms
                     << " detail=" << last_init_report_.detail);
-        std::cerr << "Warning: " << last_init_report_.detail << std::endl;
         return last_init_report_;
     }
     if (!probe_result.detail.empty()) {
@@ -201,7 +199,6 @@ AudioInitReport AudioPlayer::init(int sample_rate, int channels) {
                     << " strategy=" << last_init_report_.strategy
                     << " elapsed_ms=" << last_init_report_.elapsed_ms
                     << " detail=" << last_init_report_.detail);
-        std::cerr << "Error: Could not open audio device: " << last_init_report_.detail << std::endl;
         sdl_audio_guard_ = {};
         return last_init_report_;
     }
@@ -215,8 +212,6 @@ AudioInitReport AudioPlayer::init(int sample_rate, int channels) {
                     << " strategy=" << last_init_report_.strategy
                     << " elapsed_ms=" << last_init_report_.elapsed_ms
                     << " detail=" << last_init_report_.detail);
-        std::cerr << "Error: Unsupported SDL output format, expected AUDIO_S16SYS, got "
-                  << audio_spec_.format << std::endl;
         SDL_CloseAudioDevice(audio_device_);
         audio_device_ = 0;
         sdl_audio_guard_ = {};
@@ -237,9 +232,8 @@ AudioInitReport AudioPlayer::init(int sample_rate, int channels) {
     LOG_INFO("Audio output initialized"
              << " strategy=" << last_init_report_.strategy
              << " elapsed_ms=" << last_init_report_.elapsed_ms
+             << " request=" << sample_rate << "Hz/" << channels << "ch"
              << " detail=" << last_init_report_.detail);
-    std::cout << "Audio player initialized: request " << sample_rate << "Hz/" << channels
-              << "ch, actual " << sample_rate_ << "Hz/" << channels_ << "ch" << std::endl;
 
     return last_init_report_;
 }

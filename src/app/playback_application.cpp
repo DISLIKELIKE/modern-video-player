@@ -466,25 +466,17 @@ int runPlaybackApplication([[maybe_unused]] int argc,
         break;
     }
 
-    const float final_volume = g_player ? g_player->getVolume() : app_settings.volume;
-    const double final_speed = g_player ? g_player->getPlaybackSpeed() : app_settings.playback_speed;
-    const double final_audio_delay = g_player ? g_player->getAudioDelay() : app_settings.audio_delay_seconds;
-    const double final_subtitle_delay = g_player ? g_player->getSubtitleDelay() : app_settings.subtitle_delay_seconds;
-    const subtitle::EmbeddedSubtitleSelectionPolicy final_subtitle_policy =
-        g_player ? g_player->embeddedSubtitleSelectionPolicy() : app_settings.embedded_subtitle_selection_policy;
-    const input::HotkeyManager& final_hotkeys = g_player ? g_player->hotkeyManager() : app_settings.hotkey_manager;
-    saveAppSettings(settings_manager,
-                    settings_path,
-                    final_volume,
-                    final_speed,
-                    final_audio_delay,
-                    final_subtitle_delay,
-                    app_settings.prefer_hardware_decode,
-                    app_settings.preferred_renderer,
-                    app_settings.resume_last_playlist,
-                    static_cast<int>(current_index),
-                    final_subtitle_policy,
-                    final_hotkeys);
+    AppSettings final_settings = app_settings;
+    if (g_player) {
+        final_settings.volume = g_player->getVolume();
+        final_settings.playback_speed = g_player->getPlaybackSpeed();
+        final_settings.audio_delay_seconds = g_player->getAudioDelay();
+        final_settings.subtitle_delay_seconds = g_player->getSubtitleDelay();
+        final_settings.embedded_subtitle_selection_policy = g_player->embeddedSubtitleSelectionPolicy();
+        final_settings.hotkey_manager = g_player->hotkeyManager();
+    }
+    final_settings.last_playlist_index = static_cast<int>(current_index);
+    saveAppSettings(settings_manager, settings_path, final_settings);
 
     if (!opened_any_media) {
         if (!interactive_idle_mode) {

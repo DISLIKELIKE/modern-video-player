@@ -9,9 +9,12 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
+
+#include "logger.h"
 
 namespace vp::subtitle {
 
@@ -562,7 +565,11 @@ SubtitleColor parseAssColor(const std::string& text, const SubtitleColor& fallba
         const uint8_t bb = static_cast<uint8_t>((parsed >> 16u) & 0xFFu);
         const uint8_t aa = value.size() > 6 ? static_cast<uint8_t>((parsed >> 24u) & 0xFFu) : 0u;
         return SubtitleColor(rr, gg, bb, static_cast<uint8_t>(255u - aa));
-    } catch (...) {
+    } catch (const std::invalid_argument&) {
+        LOG_DEBUG("[ASS解析][颜色] 颜色值非法，保持原值；原始值=" << text << "；结果=跳过");
+        return fallback;
+    } catch (const std::out_of_range&) {
+        LOG_DEBUG("[ASS解析][颜色] 颜色值溢出，保持原值；原始值=" << text << "；结果=跳过");
         return fallback;
     }
 }
@@ -586,7 +593,11 @@ uint8_t parseAssAlpha(const std::string& text, uint8_t fallback_alpha) {
         const unsigned long parsed = std::stoul(value, nullptr, 16);
         const uint8_t ass_alpha = static_cast<uint8_t>(parsed & 0xFFu);
         return static_cast<uint8_t>(255u - ass_alpha);
-    } catch (...) {
+    } catch (const std::invalid_argument&) {
+        LOG_DEBUG("[ASS解析][透明度] 透明度值非法，保持原值；原始值=" << text << "；结果=跳过");
+        return fallback_alpha;
+    } catch (const std::out_of_range&) {
+        LOG_DEBUG("[ASS解析][透明度] 透明度值溢出，保持原值；原始值=" << text << "；结果=跳过");
         return fallback_alpha;
     }
 }
