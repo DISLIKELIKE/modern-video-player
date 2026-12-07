@@ -34,8 +34,6 @@
 
 - `src/filters/filter_pipeline.cpp`
 - `src/filters/filter_registry.cpp`
-- `src/filters/audio_filter_chain.cpp`
-- `src/filters/video_filter_chain.cpp`
 - `src/filters/builtin_filters.cpp`
 - `src/filters/brightness_filter.cpp`
 - `src/filters/contrast_filter.cpp`

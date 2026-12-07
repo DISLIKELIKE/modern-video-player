@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-07 | T30 删除 VideoFilterChain/AudioFilterChain 及文档引用 | 第 8 项 | 构建 0 警告；无残留引用 |
 | 2026-12-07 | T29 SettingsManager 支持 [section]，保存分节，仓库 INI 转分节；新增 CTest config_settings_manager | 第 6 项 | 构建 0 警告；persistence PASS；键值与 HEAD 一致 |
 | 2026-12-07 | T28 第一档：D3D11 Present 设备丢失检测→fail-session；新增 deviceLost()、MVP_FORCE_RENDER_DEVICE_LOST 注入、--device-lost-check 与 CTest player_device_lost；解密 3 个封装态文件 | 用户选择第一档并确认方案 | 构建 0 警告；CTest 13/13；回归一致；17 样本 PASS；真实 TDR 用户验证通过（停播不崩溃，removed_reason=0x887A0007） |
 | 2026-12-07 | T27 实现 mvp_player.dll（C ABI）；VideoPlayer 新增 hasEnded/hasFailed/lastErrorMessage；新增纯 C CTest sdk_c_api | 用户确认实现方案 | 构建 0 警告；CTest 12/12；12 个导出；回归一致；17 样本 PASS |
@@ -1013,6 +1014,13 @@
 - 兼容性：旧扁平文件仍可读；旧版 exe 读分节文件会丢前缀（回到默认值），已告知用户。
 - 验证：构建 0 警告；`config_settings_manager` Debug/Release 通过；`--settings-persistence-check` 12 项全 true、PASS；统一测试见“T29~T36 统一验证”。
 - 过程记录：首次测试按字节比对失败，原因是 Windows 文本模式写出 CRLF（与修改前一致），测试读取时去掉 `\r` 后通过。
+
+## T30 删除未使用的 VideoFilterChain / AudioFilterChain（2026-12-07，第 8 项）
+
+- 依据：除自身 4 个文件与 CMake 外无任何引用；插件只经 `FilterRegistry`/`IVideoFilter` 接入；头文件不对外安装。用户确认删除并同步文档。
+- 修改：删除 `include/filters/{video,audio}_filter_chain.h`、`src/filters/{video,audio}_filter_chain.cpp`；`CMakeLists.txt` 删 2 行源；更新 `doc/07-extensions-and-streaming.md`、`docs/design/FILTERS.md`、`docs/workflows/API_COMMENT_COVERAGE_AND_MAINTENANCE.md`、`docs/workflows/API_COMMENT_PROGRESS_SUMMARY.md`（`.monkeycode/`、`docs/plans/`、`docs/ai-trace/`、D3D11 设计文档为历史记录，不改）。
+- 架构依据：已读 `Architecture-Design/90-AI检索入口.md`、`10-架构设计与模式使用规则.md`、`30-反模式与审查清单.md`；仅删除重复实现，不引入抽象。
+- 验证：`git grep` 排除历史记录后无引用；构建 0 警告（含 `sample_logger_plugin`）。
 
 ## 解密与提交记录（2026-12-02）
 

@@ -440,8 +440,6 @@ set(MVP_PLAYER_SOURCES
     src/plugin/plugin_manager.cpp
     src/filters/filter_registry.cpp
     src/filters/filter_pipeline.cpp
-    src/filters/video_filter_chain.cpp
-    src/filters/audio_filter_chain.cpp
     src/filters/brightness_filter.cpp
     src/filters/contrast_filter.cpp
     src/filters/saturation_filter.cpp

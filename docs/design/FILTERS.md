@@ -3,7 +3,6 @@
 ## 状态说明（2026-03-08）
 
 - 当前生效的滤镜主链是 `PlayerCore` 内的 `FilterPipeline`。
-- `VideoFilterChain` / `AudioFilterChain` 已实现，但当前仓库中仍主要作为可复用组件预留，未替代 `FilterPipeline` 成为顶层主流程入口。
 - 本文档记录的是现有代码级接入点与内置滤镜范围；独立 UI / 设置入口以后续文档和代码状态为准。
 
 ## 架构位置
@@ -17,7 +16,6 @@
 - `IAudioFilter`：处理 PCM 音频缓冲。
 - `FilterRegistry`：注册和创建滤镜工厂。
 - `FilterPipeline`：串联执行多个音视频滤镜。
-- `VideoFilterChain` / `AudioFilterChain`：更细粒度的音视频滤镜链封装，当前未作为主流程默认入口。
 
 ## 内置滤镜
 

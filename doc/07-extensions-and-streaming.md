@@ -11,7 +11,6 @@
 - `FilterRegistry`：按名称保存 filter factory。
 - `FilterPipeline`：PlayerCore 实际使用的音视频滤镜容器和执行入口。
 - 内建滤镜：brightness、contrast、saturation、volume_balance。
-- `VideoFilterChain` / `AudioFilterChain`：平行的轻量 chain 实现，当前主流程以 FilterPipeline 为准。
 
 PlayerCore 构造时注册内建滤镜。视频帧在提交 renderer 前处理，音频样本在提交 AudioPlayer 前处理。
 
