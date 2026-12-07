@@ -65,6 +65,10 @@ public:
 
     bool isPlaying() const;
     bool isPaused() const;
+    bool hasEnded() const;
+    bool hasFailed() const;
+    // 最近一次 PlayerCore 上报的错误；下一次 open() 时清空。
+    std::string lastErrorMessage() const;
     double getDuration() const;
     double getCurrentTime() const;
     core::PlaybackInfo getInfo() const;
@@ -142,6 +146,9 @@ private:
     std::atomic<uint64_t> control_session_{0};
     std::mutex control_results_mutex_;
     std::vector<core::ControlResult> control_results_;
+    mutable std::mutex last_error_mutex_;
+    std::string last_error_message_;
+    std::atomic<bool> failed_{false};
     std::atomic<bool> playing_{false};
     std::atomic<bool> paused_{false};
     std::atomic<double> current_time_{0.0};

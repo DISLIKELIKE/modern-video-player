@@ -639,6 +639,27 @@ add_custom_command(TARGET sample_logger_plugin POST_BUILD
             $<TARGET_FILE_DIR:${PROJECT_NAME}>/plugins/
 )
 
+if(WIN32)
+    # C ABI SDK: only include/mvp_sdk/mvp_player.h is public; mvp_core is linked statically.
+    add_library(mvp_player SHARED src/sdk/mvp_player_sdk.cpp include/mvp_sdk/mvp_player.h)
+    target_link_libraries(mvp_player PRIVATE mvp_core)
+    target_compile_definitions(mvp_player PRIVATE MVP_SDK_BUILD)
+    if(MSVC)
+        target_compile_options(mvp_player PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(mvp_sdk_c_api_tests tests/sdk_c_api_tests.c)
+        target_include_directories(mvp_sdk_c_api_tests PRIVATE ${CMAKE_SOURCE_DIR}/include)
+        target_link_libraries(mvp_sdk_c_api_tests PRIVATE mvp_player)
+        if(MSVC)
+            target_compile_options(mvp_sdk_c_api_tests PRIVATE /W4)
+        endif()
+        add_test(NAME sdk_c_api
+            COMMAND mvp_sdk_c_api_tests "${CMAKE_SOURCE_DIR}/juren-30s.mp4")
+        set_tests_properties(sdk_c_api PROPERTIES TIMEOUT 60)
+    endif()
+endif()
+
 if(NOT WIN32 AND MVP_ENABLE_OPENGL_RENDERER)
     find_package(OpenGL REQUIRED)
 endif()

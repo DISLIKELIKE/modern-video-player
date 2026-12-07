@@ -22,6 +22,11 @@ VideoPlayer::VideoPlayer() : core_player_(std::make_unique<core::PlayerCore>()) 
     core_player_->onPositionChanged([this](double pos) {
         current_time_.store(pos);
     });
+    core_player_->onError([this](core::ErrorCode, const std::string& message) {
+        std::lock_guard<std::mutex> lock(last_error_mutex_);
+        last_error_message_ = message;
+        failed_.store(true);
+    });
 }
 
 VideoPlayer::~VideoPlayer() {
@@ -31,6 +36,11 @@ VideoPlayer::~VideoPlayer() {
 
 /// 打开媒体；播放偏好由 PlayerCore 自行保存，仅重新下发外部字幕。
 bool VideoPlayer::open(const std::string& filename) {
+    {
+        std::lock_guard<std::mutex> lock(last_error_mutex_);
+        last_error_message_.clear();
+        failed_.store(false);
+    }
     core_player_->clearExternalSubtitles();
     const bool ok = core_player_->open(filename);
     if (!ok) {
@@ -293,6 +303,19 @@ bool VideoPlayer::isPlaying() const {
 
 bool VideoPlayer::isPaused() const {
     return paused_.load();
+}
+
+bool VideoPlayer::hasEnded() const {
+    return core_player_->getDiagnosticsSnapshot().ended_reason == core::EndedReason::Eof;
+}
+
+bool VideoPlayer::hasFailed() const {
+    return failed_.load();
+}
+
+std::string VideoPlayer::lastErrorMessage() const {
+    std::lock_guard<std::mutex> lock(last_error_mutex_);
+    return last_error_message_;
 }
 
 double VideoPlayer::getDuration() const {

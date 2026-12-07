@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-07 | T27 实现 mvp_player.dll（C ABI）；VideoPlayer 新增 hasEnded/hasFailed/lastErrorMessage；新增纯 C CTest sdk_c_api | 用户确认实现方案 | 构建 0 警告；CTest 12/12；12 个导出；回归一致；17 样本 PASS |
 | 2026-12-07 | T27 新增纯 C SDK 头文件草案 include/mvp_sdk/mvp_player.h（未实现、未改 CMake） | 按计划（交付后停止） | C11/C++17/导出模式 /W4 /WX 编译通过 |
 | 2026-12-04 | T26 接入：nativeDeviceHandle 替换为 nativeDeviceView；HwDeviceFactory 按 kind 校验；登记 T28 设备丢失任务 | 用户确认设计 | 构建 0 警告；CTest 11/11；三渲染器设备共享新旧一致；回归一致；17 样本 PASS |
 | 2026-12-04 | T26 新增 include/render/native_device_view.h 声明与设备借用视图设计说明（未改调用点） | 按计划（交付后停止） | 头文件 /W4 /WX 独立编译通过；设计为文档审查 |
@@ -900,6 +901,50 @@
 - 验证：`cl /W4 /WX` 分别以 C11（`/TC /std:c11`）、C++17（`/TP`）、`MVP_SDK_BUILD` 导出模式编译仅包含该头的临时源文件（`tmp/t27/check.c(.cpp)`），全部通过；`Select-String` 确认头内唯一 `#include` 为 `<stdint.h>`。未改 CMake，未参与构建，因此未重跑全量构建与回归。
 - 加密处理：经 `tmp/t27/mvp_player.h.txt` 落位，文件头非 `%TSD-Header-###%`。
 - 结论：草案交付；实现方案待用户确认。
+
+### T27 DLL 实现方案（2026-12-07，待用户审核，未实施）
+
+- 目标：按 `include/mvp_sdk/mvp_player.h` 实现 `mvp_player.dll`（Windows），宿主只依赖该头与 DLL/导入库即可打开、播放、控制并泵事件。
+- 代码事实：
+  - `mvp_core` 为静态库（`CMakeLists.txt` 第 475 行），已有 SHARED 先例 `sample_logger_plugin`。
+  - `VideoPlayer` 只公开 `isPlaying()/isPaused()`，无错误信息、无“播放结束/会话失败”查询；`PlayerCore` 有 `onError(ErrorCode, message)` 回调与内部 `SessionState`/`RunState::Ended`（私有）。
+  - `PlayerCore::pumpEvents()` 已记录事件线程并在跨线程调用时打 Warning（`player_core.cpp` 约 3126 行）。
+- 方案：
+  1. 新增 `src/sdk/mvp_player_sdk.cpp`：`struct mvp_player { std::unique_ptr<VideoPlayer>; std::thread::id owner; std::string last_error; bool opened; }`；每个导出函数先校验参数与线程（不一致返回 `MVP_ERR_WRONG_THREAD`），再调用 `VideoPlayer` 同步 API；全部用 `try/catch(...)` 包住，异常转 `MVP_ERR_INTERNAL` 并写入 `last_error`，不让 C++ 异常穿过 C ABI。
+  2. CMake 新增 `add_library(mvp_player SHARED src/sdk/mvp_player_sdk.cpp)`，链接 `mvp_core`，定义 `MVP_SDK_BUILD`，POST_BUILD 复制到主程序目录；不改现有目标。
+  3. 状态映射：未打开→IDLE；打开且未播放→OPENED；`isPlaying`→PLAYING；`isPaused`→PAUSED；`stop` 后→STOPPED；ENDED/FAILED 需要第 4 项。
+  4. 为提供 ENDED/FAILED 与错误信息，需给 `VideoPlayer` 增加只读查询（例如 `bool hasEnded() const`、`bool hasFailed() const`、`std::string lastErrorMessage() const`，内部通过 `core_player_->onError` 回调缓存）。这会修改 `VideoPlayer` 公开声明（第 4 章原约束禁止改现有声明，此处为新增，不改已有）。
+  5. 新增 CTest `sdk_c_api`：纯 C 测试程序 `tests/sdk_c_api_tests.c` 只包含 SDK 头，通过导入库调用：版本号、空参数报错、未打开 play 报 NOT_OPEN、打开 `juren-30s.mp4`→play→pump→seek→pause→get_state→close→destroy、打开不存在文件得 OPEN_FAILED 且 last_error 非空、未 close 时 destroy 报 INVALID_STATE、另一线程调用报 WRONG_THREAD。
+- 验收：Debug/Release 0 警告；新 CTest 通过；`dumpbin /exports mvp_player.dll` 恰为 12 个 `mvp_*` 符号；既有 CTest/回归/17 样本不变。
+- 不在范围内：非 Windows 构建、宿主自有窗口嵌入（HWND 参数）、事件回调、安装包/CPack。
+- 待确认项：
+  1. 是否允许第 4 项给 `VideoPlayer` 新增 3 个只读查询？不允许则 ENDED/FAILED 暂不返回、`last_error` 只含 SDK 层参数/线程错误。
+  2. DLL 静态链入 `mvp_core`（单个 DLL + FFmpeg/SDL2 DLL）是否可接受？
+  3. 是否仅支持 Windows？
+
+### T27 DLL 实施（2026-12-07）
+
+- 用户确认：三项待确认全部同意（`VideoPlayer` 新增 3 个只读查询；静态链入 `mvp_core`；仅 Windows）。
+- 修改：
+  1. `include/video_player.h`、`src/video_player.cpp`（新增，不改已有声明）：`hasEnded()`（`DiagnosticsSnapshot::ended_reason == Eof`，open/stop 时由 PlayerCore 重置）、`hasFailed()`、`lastErrorMessage()`；构造时注册 `core_player_->onError` 回调，在独立互斥量下缓存最近一条错误并置失败标记；`open()` 开始时清空。
+  2. 新增 `src/sdk/mvp_player_sdk.cpp`：`struct mvp_player { unique_ptr<VideoPlayer>; owner 线程; last_error; opened; stopped; }`。
+     - 公共入口 `guarded()`：句柄为空 → `INVALID_ARGUMENT`；非创建线程 → `WRONG_THREAD`；通过后清空 `last_error`；`bad_alloc` → `OUT_OF_MEMORY`，其余异常 → `INTERNAL`，C++ 异常不穿越 C ABI。
+     - `play/pause/seek/stop` 未打开 → `NOT_OPEN`；`seek` 负数或 NaN → `INVALID_ARGUMENT`；`open` 空路径 → `INVALID_ARGUMENT`，失败 → `OPEN_FAILED` 且 `last_error` 含 PlayerCore 错误文本。
+     - `destroy` 打开中 → `INVALID_STATE` 且句柄保留；成功则 `shutdownControl()`、释放并置空调用方指针。
+     - `get_state` 优先级：FAILED > IDLE（未打开）> ENDED > PLAYING > PAUSED > STOPPED > OPENED。
+     - `last_error` 不经 `guarded()`（否则会清掉要返回的错误），只校验参数与线程。
+  3. `CMakeLists.txt`（`if(WIN32)` 块，插在插件目标之后）：`add_library(mvp_player SHARED ...)`、`PRIVATE mvp_core`、`MVP_SDK_BUILD`；`BUILD_TESTING` 下新增纯 C 测试 `mvp_sdk_c_api_tests` 与 CTest `sdk_c_api`。所有目标输出到同一目录，FFmpeg/SDL2 DLL 已由主程序 POST_BUILD 复制，无需额外复制或 PATH。
+  4. 新增 `tests/sdk_c_api_tests.c`（纯 C，只包含 SDK 头与 `windows.h`）：版本号与空参数；未打开 play 得 NOT_OPEN 且 last_error 非空；空路径；另一线程调用得 WRONG_THREAD（`CreateThread` + `WaitForSingleObject` 回收）；打开不存在文件得 OPEN_FAILED、state=FAILED；完整流程 open→OPENED→play→PLAYING→负 seek 拒绝→seek→pause→PAUSED→stop→STOPPED→打开中 destroy 被拒→close→IDLE→destroy 置空。
+- 日志：SDK 层失败 Warning（错误码+原因），创建/打开/关闭/销毁 Info；底层错误沿用 PlayerCore 日志。
+- 过程记录：编辑 `CMakeLists.txt` 时工具一次替换产生错位片段并误删 `if(NOT WIN32 AND MVP_ENABLE_OPENGL_RENDERER) find_package(OpenGL REQUIRED)`，CMake 配置报错后对照 `git show HEAD:CMakeLists.txt` 恢复；最终 `git diff` 仅为新增的 SDK 块。
+- 边界：已覆盖——空参数、错误线程、未打开、空路径、打开失败、负 seek、打开中销毁、`destroy(NULL)`。未覆盖——置空后再次 `destroy(&p)`（代码路径同 `*player == NULL`，未单独断言）、播放到结尾的 ENDED（需 30 秒播放，未纳入 CTest，逻辑依赖已有 `ended_reason`）、非 Windows（不在范围）。
+- 加密处理：4 个源文件经 `tmp/t27b/*.txt` 落位（`include/src` BOM+LF、`tests/*.c` 无 BOM+LF），文件头非 `%TSD-Header-###%`。
+- 验证：
+  - CMake 配置退出 0；Debug/Release 构建 0 警告 0 错误（`logs/t27b-build-*.txt`）；CTest 两配置 12/12（新增 `sdk_c_api` 通过）。
+  - `dumpbin /exports mvp_player.dll`：恰为 12 个导出，名称与头文件一致且无 C++ 修饰。
+  - 变异检查：把 C 测试中 PAUSED 期望临时改为 PLAYING 单独编译运行，报告 FAIL 并退出 1，证明断言生效（临时程序已删除）。
+  - 回归 `logs/after-T27b-Debug.txt`/`-Release.txt` 均 `SIGNATURE IDENTICAL`；17 样本退出 0，17/17 PASS。
+- 结论：通过。
 
 ## 解密与提交记录（2026-12-02）
 
