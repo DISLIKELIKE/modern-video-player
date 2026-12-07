@@ -539,7 +539,7 @@ D3D11、DXGI、DWrite、OpenGL、Windows 头文件和平台 API 很重。把实�
 
 为什么插件 API 用 C ABI：
 
-C++ ABI 在不同编译器、编译选项和平台之间不稳定。插件边界使用固定 C 符号，可以降低二进制兼容风险。插件初始化后通过 `IPluginHost` 注册滤镜工厂，连接到滤镜注册表。
+C++ ABI 在不同编译器、编译选项和平台之间不稳定。插件接口（API 版本 2）只传递 C 结构体、函数指针和 UTF-8 字符串：宿主通过 `vp_host_api` 函数表提供日志和注册能力，插件以 `vp_video_filter_vtable` / `vp_audio_filter_vtable` 注册滤镜，宿主再包装成 `IVideoFilter` / `IAudioFilter` 代理接入滤镜注册表。工厂与每个实例共同持有动态库租约，最后一个实例销毁后才卸载动态库；同名滤镜拒绝注册。
 
 ## 13. 第十一层：配置、播放列表、流媒体和媒体能力
 

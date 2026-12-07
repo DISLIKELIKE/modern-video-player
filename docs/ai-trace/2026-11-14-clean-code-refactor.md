@@ -250,7 +250,7 @@
 - （已修复 2026-12-03）播放模式“不存在文件”分支未生成 config/player_settings.ini：根因为工作目录下无 config 目录。
 - （已修复 2026-12-03）software-video-send-probe 超时分支 detach 的线程引用栈对象。
 - 用户决定不处理：播放结束后进程不自行退出；播放窗口内 Ctrl+C 不退出。
-- saveAppSettings 保持 12 个参数签名（按计划不改）。
+- （已处理 2026-12-07，T31）saveAppSettings 原 12 个参数签名，已改为接收 `const AppSettings&`。
 - 用户反馈（2026-12-01，T14 人工验证）：
   1. 播放中 Ctrl+C 无反应。复现（控制台附加后 GenerateConsoleCtrlEvent，%TEMP% 工作目录）：旧 Release 3/3 次进程崩溃退出
      （0xC0000005 / 0xC0000409，未写设置文件）；新 Release 1 次 0xC0000409、2 次挂起。两版均未达到“退出码 0”。
