@@ -202,7 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
-| 2026-12-07 | T28 第一档：D3D11 Present 设备丢失检测→fail-session；新增 deviceLost()、MVP_FORCE_RENDER_DEVICE_LOST 注入、--device-lost-check 与 CTest player_device_lost；解密 3 个封装态文件 | 用户选择第一档并确认方案 | 构建 0 警告；CTest 13/13；回归一致；17 样本 PASS；真实 TDR 待用户验证 |
+| 2026-12-07 | T28 第一档：D3D11 Present 设备丢失检测→fail-session；新增 deviceLost()、MVP_FORCE_RENDER_DEVICE_LOST 注入、--device-lost-check 与 CTest player_device_lost；解密 3 个封装态文件 | 用户选择第一档并确认方案 | 构建 0 警告；CTest 13/13；回归一致；17 样本 PASS；真实 TDR 用户验证通过（停播不崩溃，removed_reason=0x887A0007） |
 | 2026-12-07 | T27 实现 mvp_player.dll（C ABI）；VideoPlayer 新增 hasEnded/hasFailed/lastErrorMessage；新增纯 C CTest sdk_c_api | 用户确认实现方案 | 构建 0 警告；CTest 12/12；12 个导出；回归一致；17 样本 PASS |
 | 2026-12-07 | T27 新增纯 C SDK 头文件草案 include/mvp_sdk/mvp_player.h（未实现、未改 CMake） | 按计划（交付后停止） | C11/C++17/导出模式 /W4 /WX 编译通过 |
 | 2026-12-04 | T26 接入：nativeDeviceHandle 替换为 nativeDeviceView；HwDeviceFactory 按 kind 校验；登记 T28 设备丢失任务 | 用户确认设计 | 构建 0 警告；CTest 11/11；三渲染器设备共享新旧一致；回归一致；17 样本 PASS |
@@ -928,8 +928,8 @@
   - CMake 配置退出 0；Debug/Release 构建 0 警告 0 错误；CTest 两配置 13/13（新增 `player_device_lost` 通过）。
   - Release `--device-lost-check juren-30s.mp4`：退出 0，报告 renderer=D3D11、failed=true、stopped_after_failure=true、message_ok=true、fail_sessions=1、illegal_transition_total=0、result=PASS；日志可见 `Present hr=0x887A0005 removed_reason=0x887A0005 (forced ...)`、`deferred fail-session armed reason=render device lost`。
   - 回归 `logs/after-T28-Debug.txt`/`-Release.txt` 均 `SIGNATURE IDENTICAL`；17 样本 17/17 PASS；原有 `--forced-failsession-check ... 2200` 退出 0。
-  - 真实 TDR（`dxcap -forcetdr`）：**待用户验证**。需本机安装 Windows“图形工具”可选功能，执行时全屏闪黑。步骤：以 D3D11 渲染器播放 `juren-30s.mp4`，另开管理员终端执行 `dxcap -forcetdr`；预期播放器停播不崩溃、日志含 `[D3D11渲染][设备丢失]` 与非 forced 的 `removed_reason`。
-- 结论：通过（模拟注入层次）；真实 TDR 待用户验证。
+  - 真实 TDR（用户执行，2026-12-07 14:53）：`MVP_RENDERER_BACKEND=d3d11` 播放 `juren-30s.mp4`，管理员终端执行 `C:\Windows\System32\DXCap.exe -forcetdr`（首次在非管理员终端执行报 “Please run as administrator”）。用户观察：屏幕恢复后播放器停止播放、未崩溃。日志 `build-vs2022-x64/Release/logs/modern-video-player.log`（运行目录下的 `logs/`）：14:53:09.377 `[D3D11渲染][设备丢失] Present hr=0x887A0005 removed_reason=0x887A0007；已提交帧数=91`（`DXGI_ERROR_DEVICE_REMOVED`，原因 `DXGI_ERROR_DEVICE_RESET`，无 forced 标记）→ `[播放核心][设备丢失]` → `deferred fail-session armed reason=render device lost` → 14:53:09.953 `session_state: Ready -> Failed`、`PlayerCore error: render device lost: ...` → `Closing -> Closed`；随后 14:53:10.540 应用重新初始化空闲窗口的 D3D11 渲染器（在新设备上创建成功）。
+- 结论：通过（模拟注入与真实 TDR 两个层次）。
 
 ## T27 DLL SDK 头文件草案（2026-12-07）
 
