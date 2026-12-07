@@ -74,7 +74,7 @@ AudioPlayer 内部 `AudioChunk` 拥有 PCM vector、字节 offset 和起始 PTS�
 
 ## 9. Filter 和 Plugin 数据
 
-视频 filter 操作借用 `VideoFrame&` 并原地修改；音频 filter 操作借用 `uint8_t*` S16 buffer。Pipeline 用 unique_ptr 独占 filter。PluginDescriptor 是拥有型 metadata，IPluginHost 指针只在插件初始化/关闭调用期间借用。
+视频 filter 操作借用 `VideoFrame&` 并原地修改；音频 filter 操作借用 `uint8_t*` S16 buffer。Pipeline 用 unique_ptr 独占 filter。PluginDescriptor 是宿主复制的拥有型 metadata（插件侧为 C 结构体 `vp_plugin_descriptor`，字符串只需在 query 调用期间有效），`vp_host_api` 指针只在插件初始化/关闭调用期间借用。插件滤镜实例由宿主代理持有并共享动态库租约。
 
 作用：原地 filter 避免大媒体 buffer 复制；unique_ptr 明确实例销毁；host 借用防止插件接管宿主。不过这些性能导向接口要求严格约束格式、线程和 DLL 生命周期。
 

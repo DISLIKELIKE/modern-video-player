@@ -636,25 +636,18 @@ target_compile_definitions(mvp_core PUBLIC
 )
 
 set(MVP_SAMPLE_PLUGIN_SOURCES
-    src/plugin/sample_logger_plugin.cpp
+    src/plugin/sample_logger_plugin.c
 )
 source_group("src\\plugin" FILES ${MVP_SAMPLE_PLUGIN_SOURCES})
 
+# Pure C plugin: only include/plugin/plugin_api.h is visible, proving the ABI carries no C++ types.
 add_library(sample_logger_plugin SHARED
     ${MVP_SAMPLE_PLUGIN_SOURCES}
 )
-target_compile_features(sample_logger_plugin PRIVATE cxx_std_17)
 if(MSVC)
-    target_compile_options(sample_logger_plugin PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
+    target_compile_options(sample_logger_plugin PRIVATE /utf-8 /W4)
 endif()
-target_include_directories(sample_logger_plugin PRIVATE
-    ${CMAKE_BINARY_DIR}/generated
-    ${CMAKE_SOURCE_DIR}/include
-    ${SDL2_INCLUDE_DIRS}
-    ${FFMPEG_INCLUDE_DIRS}
-    ${QUILL_INCLUDE_DIRS}
-    ${PLATFORM_EXTRA_INCLUDE_DIRS}
-)
+target_include_directories(sample_logger_plugin PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_compile_definitions(sample_logger_plugin PRIVATE VP_PLUGIN_BUILD)
 
 add_custom_command(TARGET sample_logger_plugin POST_BUILD
@@ -663,6 +656,24 @@ add_custom_command(TARGET sample_logger_plugin POST_BUILD
             $<TARGET_FILE:sample_logger_plugin>
             $<TARGET_FILE_DIR:${PROJECT_NAME}>/plugins/
 )
+
+if(BUILD_TESTING)
+    add_library(mvp_plugin_v1_stub SHARED tests/plugin_v1_stub.c)
+    target_include_directories(mvp_plugin_v1_stub PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(mvp_plugin_v1_stub PRIVATE VP_PLUGIN_BUILD)
+    if(MSVC)
+        target_compile_options(mvp_plugin_v1_stub PRIVATE /utf-8 /W4)
+    endif()
+    add_executable(mvp_plugin_lifecycle_tests tests/plugin_lifecycle_tests.cpp)
+    target_link_libraries(mvp_plugin_lifecycle_tests PRIVATE mvp_core)
+    add_dependencies(mvp_plugin_lifecycle_tests sample_logger_plugin mvp_plugin_v1_stub)
+    if(MSVC)
+        target_compile_options(mvp_plugin_lifecycle_tests PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
+    endif()
+    add_test(NAME plugin_lifecycle
+        COMMAND mvp_plugin_lifecycle_tests $<TARGET_FILE:sample_logger_plugin> $<TARGET_FILE:mvp_plugin_v1_stub>)
+    set_tests_properties(plugin_lifecycle PROPERTIES TIMEOUT 30)
+endif()
 
 if(WIN32)
     # C ABI SDK: only include/mvp_sdk/mvp_player.h is public; mvp_core is linked statically.

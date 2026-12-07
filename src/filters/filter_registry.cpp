@@ -8,16 +8,16 @@ FilterRegistry& FilterRegistry::instance() {
     return registry;
 }
 
-/// 注册视频滤镜工厂；同名注册会被新的工厂实现覆盖。
-void FilterRegistry::registerVideoFilter(const std::string& name, VideoFilterFactory factory) {
+/// 注册视频滤镜工厂；同名已存在时拒绝并保留原工厂。
+bool FilterRegistry::registerVideoFilter(const std::string& name, VideoFilterFactory factory) {
     std::lock_guard<std::mutex> lock(mutex_);
-    video_factories_[name] = std::move(factory);
+    return video_factories_.emplace(name, std::move(factory)).second;
 }
 
-/// 注册音频滤镜工厂；同名注册会被新的工厂实现覆盖。
-void FilterRegistry::registerAudioFilter(const std::string& name, AudioFilterFactory factory) {
+/// 注册音频滤镜工厂；同名已存在时拒绝并保留原工厂。
+bool FilterRegistry::registerAudioFilter(const std::string& name, AudioFilterFactory factory) {
     std::lock_guard<std::mutex> lock(mutex_);
-    audio_factories_[name] = std::move(factory);
+    return audio_factories_.emplace(name, std::move(factory)).second;
 }
 
 /// 注销视频滤镜工厂；返回是否真正删除了注册项。

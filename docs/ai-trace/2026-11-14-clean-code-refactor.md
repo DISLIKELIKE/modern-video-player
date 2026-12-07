@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-07 | T34 插件纯 C ABI（版本 2）、库租约延迟卸载、同名拒绝；示例插件改 C；新增 CTest plugin_lifecycle | 第 3 项（方案 B） | 构建 0 警告；非播放 CTest 10/10；--plugin-check 与基线一致 |
 | 2026-12-07 | T33 codec 锁改 std::mutex，解码失败移到锁外处理 | 第 2 项（方案 B） | 构建 0 警告；非播放 CTest 9/9 |
 | 2026-12-07 | T32 删除 FrameQueue::flushed_；ThreadSafeQueue stop/setEof 持锁修丢失唤醒；新增 CTest core_frame_queue | 第 1 项（方案 A+a） | 基线 20 次、修改后 50 次全通过 |
 | 2026-12-07 | T31 display/audio_player 日志化；saveAppSettings 改收 AppSettings；解析器 catch 收窄；新增 CTest core_parser_fallbacks；解密 settings_checks.cpp | 第 5、10、7 项 | 构建 0 警告；解析回退基线与修改后均 6/6 |
@@ -1057,6 +1058,21 @@
   3. `include/core/player_core.h` 回调注册处注明：回调可能在工作线程运行，不得回调 PlayerCore 控制接口。
 - 验证：构建 0 警告；非播放 CTest 9/9；统一测试中播放类 CTest、回归、17 样本通过（正常解码路径）。
 - 未覆盖：12 个解码失败分支需解码真实出错才会进入。
+
+## T34 插件改为纯 C ABI（2026-12-07，第 3 项）
+
+- 依据：已读 `Architecture-Design/90`、`10`、`30`（`20` 无插件场景，按开放选型自行设计）；`CppQt_KnowledgeBase/90-AI上下文包/AI编码指令.md`（Qt 条款不适用）。
+- 修改前问题：导出函数名为 `extern "C"`，但实际传 `std::string`、虚接口 `IPluginHost`、`std::function`、`unique_ptr<IVideoFilter>`，要求同工具链/同运行库；DLL 卸载后已创建的滤镜实例再调用或析构会崩溃；`FilterRegistry` 同名注册直接覆盖（可顶掉内建滤镜，卸载时连带删除）。
+- 用户确认：方案 B（纯 C ABI）；同名拒绝 a；直接改写 `plugin_api.h`；示例插件改为 C 编译；增加版本 1 桩插件；首批只支持 YUV420P/NV12。
+- 修改：
+  1. `include/plugin/plugin_api.h` 改为纯 C（只含 `<stddef.h>/<stdint.h>`），`VP_PLUGIN_API_VERSION` 升为 2；新增 `vp_host_api`、`vp_video_filter_vtable`、`vp_audio_filter_vtable`、`vp_plugin_descriptor`、`vp_video_frame_view`，错误码、日志级别、像素格式、导出符号名用 C 宏；所有结构体首字段为 `struct_size`。
+  2. `include/plugin/plugin_manager.h`、`src/plugin/plugin_manager.cpp`：`PluginDescriptor` 移入（`listPlugins` 签名不变，封装态的 `plugin_check.cpp` 无需修改），删除 `IPluginHost`；宿主生成 `IVideoFilter/IAudioFilter` 代理；库租约（`shared_ptr<void>`，删除器调用 FreeLibrary/dlclose）由记录、工厂与每个实例共同持有，代理析构先调用插件 `destroy` 再归还租约；`unloadAll` 若仍有实例存活则 Info“延迟释放”；注册只允许在 initialize 期间，同名/空名/函数表不完整拒绝并 Warning；加载、注册、停用、卸载均有中文日志。
+  3. `include/filters/filter_registry.h/.cpp`：`register*` 返回 `bool`，同名不覆盖。PlayerCore 每次构造重复注册内建滤镜，后续注册被拒但工厂相同，结果不变。
+  4. `src/plugin/sample_logger_plugin.c` 取代 `.cpp`（纯 C，id 与版本 `0.1.0` 不变）。
+  5. 新增 `tests/plugin_v1_stub.c`（声明版本 1）与 `tests/plugin_lifecycle_tests.cpp`、CTest `plugin_lifecycle`（4 用例：加载/注册/处理/参数；卸载后工厂注销但存活实例仍可处理与析构；同名拒绝且内建 `brightness` 不受影响；版本 1 被拒；卸载后可再次加载）。
+  6. 文档：`doc/07-extensions-and-streaming.md`、`doc/implementation-details/06`、`08`、`09`。
+- 验证：构建 0 警告；非播放 CTest 10/10；日志可见“仍有滤镜实例持有动态库，延迟释放；其他持有者=1”随后“动态库已释放”；`--plugin-check` 输出与回归基线逐项一致。
+- 未覆盖：插件音频滤镜代理（示例插件无音频滤镜）；异工具链构建的插件（以 C 编译示例插件证明接口无 C++ 依赖）。播放流程目前不加载插件。
 
 ## 解密与提交记录（2026-12-02）
 

@@ -19,8 +19,9 @@ class FilterRegistry {
 public:
     static FilterRegistry& instance();
 
-    void registerVideoFilter(const std::string& name, VideoFilterFactory factory);
-    void registerAudioFilter(const std::string& name, AudioFilterFactory factory);
+    // Returns false and keeps the existing factory when the name is already registered.
+    bool registerVideoFilter(const std::string& name, VideoFilterFactory factory);
+    bool registerAudioFilter(const std::string& name, AudioFilterFactory factory);
     bool unregisterVideoFilter(const std::string& name);
     bool unregisterAudioFilter(const std::string& name);
 

@@ -23,15 +23,19 @@ PlayerCore 构造时注册内建滤镜。视频帧在提交 renderer 前处理�
 
 ## 2. 插件系统
 
-文件：`include/plugin/plugin_api.h`、`include/plugin/plugin_manager.h`、`src/plugin/plugin_manager.cpp`、`src/plugin/sample_logger_plugin.cpp`。
+文件：`include/plugin/plugin_api.h`（纯 C）、`include/plugin/plugin_manager.h`、`src/plugin/plugin_manager.cpp`、`src/plugin/sample_logger_plugin.c`。
 
-插件通过动态库和固定导出符号接入，API version 当前为 1。`IPluginHost` 向插件提供日志和滤镜注册能力；PluginManager 负责加载、初始化、记录插件提供的滤镜并在卸载时注销。
+插件通过动态库和固定导出符号接入，API version 当前为 2，版本不符的插件拒绝加载。宿主通过 `vp_host_api` 函数表向插件提供日志和滤镜注册能力，插件以 `vp_video_filter_vtable` / `vp_audio_filter_vtable` 函数表注册滤镜；同名滤镜一律拒绝注册。PluginManager 负责加载、初始化、记录插件提供的滤镜并在卸载时注销。
 
 当前插件主要由 `--plugin-check` 等自检路径加载，正常播放器启动没有完整的自动扫描和用户管理流程。
 
 ### ABI 风险
 
-导出入口虽使用固定 C ABI 名称，但接口内部暴露 C++ 类型，如 `std::string`、`std::function` 和虚接口，因此宿主与插件需要兼容的编译器、标准库和运行库。它不是跨工具链稳定 ABI。
+接口只传递 C 类型（结构体、函数指针、UTF-8 字符串、错误码），插件可由与宿主不同的编译器和运行库构建；示例插件以 C 语言编译以证明这一点。视频帧以 `vp_video_frame_view` 借用传递，首批仅支持 YUV420P 与 NV12，其他格式不交给插件。
+
+### 卸载与实例生命周期
+
+宿主用引用计数的库租约持有动态库：工厂与每个插件滤镜实例都持有租约。`unloadAll` 调用插件 shutdown 并注销工厂，若仍有存活实例，动态库延迟到最后一个实例销毁后释放。插件实现须允许 shutdown 之后仍对已有实例调用 process/destroy。
 
 滤镜名称缺少命名空间和冲突所有权机制。同名注册可能覆盖其他 factory，卸载时也可能误注销后注册者。生产化插件系统前应增加 provider identity、冲突策略和引用生命周期管理。
 

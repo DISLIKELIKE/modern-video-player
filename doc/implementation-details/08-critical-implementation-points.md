@@ -87,7 +87,7 @@ SkinEngine 尚未绑定实际 UI。Display 虽参与构建，但主链通过 ren
 
 - **独占移动数据**：`DemuxPacket`、`VideoFrame`。用于昂贵或不可复制的 FFmpeg/GPU 资源，不能把接口随意改成复制传参。
 - **自有可复制数据**：`AudioFrame::samples`、`SubtitleItem`、MediaInfo、各种 diagnostics snapshot。用于跨线程或跨模块稳定保存，不借用短生命周期 FFmpeg 内存。
-- **调用期借用数据**：`VideoFrame const&`、`VideoFrame&`、音频 `uint8_t*`、`IPluginHost*`、native device handle。调用者必须保证使用期间有效，被调用方不得私自释放。
+- **调用期借用数据**：`VideoFrame const&`、`VideoFrame&`、音频 `uint8_t*`、`const vp_host_api*`、`vp_video_frame_view*`、native device handle。调用者必须保证使用期间有效，被调用方不得私自释放。
 - **控制快照**：`CoreStateSnapshot`、`SchedulerControlSnapshot`、`PlaybackOpenPlan`。用于从锁保护状态生成一致只读视图，避免 worker 直接耦合核心内部成员。
 - **引用计数底层资源**：AVPacket buffer、AVFrame buffer、`AVBufferRef`、D3D11 COM device。跨组件共享时必须通过对应 ref/AddRef API，而不是复制裸指针。
 

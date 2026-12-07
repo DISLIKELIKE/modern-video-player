@@ -26,7 +26,7 @@ FilterPipeline 分别持有 video/audio filter 列表和 mutex。视频滤镜在
 | `IAudioFilter::process(uint8_t*, size_t, int)` | 借用 interleaved S16 buffer；sample count 是跨声道样本元素数 | 直接处理连续 PCM，减少包装和复制，但要求格式契约必须明确 |
 | `unique_ptr<IFilter>` | Registry factory 创建，Pipeline 独占实例 | 确保滤镜实例只有一个生命周期所有者，remove/clear 时自动析构 |
 | `PluginDescriptor` | id/name/version/description/path、API version、enabled | 用可复制元数据描述动态模块，加载器无需长期借用插件内部字符串 |
-| `IPluginHost*` | initialize/shutdown 调用期借用 | 插件可注册能力但不能拥有宿主，避免 DLL 自行销毁宿主服务 |
+| `const vp_host_api*` | initialize/shutdown 调用期借用的 C 函数表 | 插件可注册能力但不能拥有宿主，且不依赖宿主的 C++ 运行库 |
 | `AdaptiveStreamVariant` | id 和 bandwidth bps | 为 ABR 算法提供最小、与 manifest 格式无关的候选模型 |
 | `HlsManifest` / `DashManifest` | 拥有 variant/representation、URL 和 segment vector | parser 输出与原始文本解耦，后续下载和选择逻辑处理结构化数据 |
 | `HttpStreamDownloader` buffer | 自有字节 vector、EOF/error、累计字节和借用/拥有的 AVIO 状态 | 把网络读取状态封装为单一可变对象，便于统计与分块消费 |
@@ -53,13 +53,13 @@ Pipeline 当前可能持 mutex 执行完整第三方 filter callback。慢滤镜
 
 ## 5. 插件加载与卸载
 
-PluginManager 加载动态库后检查 API version、descriptor 和固定导出符号，调用插件 initialize。插件通过 IPluginHost 注册 filter factory 和日志；Manager 记录当前插件注册的名称，卸载时从 Registry 注销并关闭动态库。
+PluginManager 加载动态库后检查 API version（当前为 2）、descriptor 和固定导出符号，调用插件 initialize。插件通过 `vp_host_api` 注册 C 滤镜函数表和日志，宿主为其生成 IVideoFilter/IAudioFilter 代理；Manager 记录当前插件注册的名称，卸载时从 Registry 注销并归还库租约。
 
 当前插件只在显式 plugin check 中加载并立即卸载，正常播放器没有长期 PluginManager 生命周期。
 
-最危险的生命周期问题：注销 factory 不会销毁已经创建的 filter 实例。如果实例仍在 Pipeline 中就卸载 DLL，其虚函数地址会指向已卸载模块。正确顺序必须是停止使用线程、从所有 Pipeline 移除插件实例、销毁实例、注销 factory、最后卸载动态库。
+注销 factory 不会销毁已经创建的 filter 实例。为此工厂和每个代理实例都持有库租约（`shared_ptr`，删除器调用 FreeLibrary/dlclose）；代理析构时先调用插件 destroy，再归还租约。因此实例在 `unloadAll` 后仍可安全使用和销毁，动态库在最后一个实例销毁后才释放，并记录“延迟释放”日志。
 
-插件接口内部暴露 C++ 类型，因此宿主与插件需要兼容编译器、标准库和运行库；固定 C 导出名不等于稳定跨工具链 ABI。
+插件接口为纯 C ABI：只传递 C 结构体、函数指针和 UTF-8 字符串，宿主与插件不再需要相同的编译器、标准库或运行库。
 
 ## 6. HTTP/HLS/DASH/ABR
 
