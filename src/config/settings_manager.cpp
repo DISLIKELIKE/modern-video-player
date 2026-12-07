@@ -4,7 +4,9 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -36,40 +38,74 @@ std::string trimCopy(const std::string& text) {
 
 }  // namespace
 
-/// 从磁盘读取简单键值 INI，并覆盖当前内存配置。
+/// 读取 INI；`[section]` 下的键存为 `section.key`，首个节头之前或 `[]` 之后的键保持原名。
 bool SettingsManager::loadIni(const std::string& file_path) {
     std::ifstream input(file_path);
     if (!input.good()) {
+        LOG_INFO("[配置][加载] 未加载；路径=" << file_path << "；结果=跳过；原因=文件不存在或无法打开");
         return false;
     }
 
     values_.clear();
     loaded_path_ = file_path;
 
+    std::unordered_map<std::string, size_t> key_lines;
+    std::string section;
+    size_t section_count = 0;
+    size_t skipped_lines = 0;
+    size_t line_no = 0;
     std::string line;
-    bool first_line = true;
     while (std::getline(input, line)) {
-        if (first_line) {
-            first_line = false;
-            if (line.size() >= 3 && line.compare(0, 3, "\xEF\xBB\xBF") == 0) {
-                line.erase(0, 3);
-            }
+        ++line_no;
+        if (line_no == 1 && line.size() >= 3 && line.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+            line.erase(0, 3);
         }
         std::string trimmed = trimCopy(line);
         if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';') {
             continue;
         }
+        if (trimmed[0] == '[') {
+            const std::string inner =
+                trimmed.back() == ']' ? trimCopy(trimmed.substr(1, trimmed.size() - 2)) : std::string();
+            if (trimmed.back() != ']' || inner.find_first_of("[]") != std::string::npos) {
+                ++skipped_lines;
+                LOG_WARNING("[配置][加载] 节头格式无效；路径=" << file_path << "；行号=" << line_no
+                            << "；内容=" << trimmed << "；结果=跳过；原因=节头须为 [名称] 且不含多余括号");
+                continue;
+            }
+            section = inner;
+            if (!section.empty()) {
+                ++section_count;
+            }
+            continue;
+        }
         const size_t delimiter = trimmed.find('=');
         if (delimiter == std::string::npos) {
+            ++skipped_lines;
+            LOG_WARNING("[配置][加载] 行缺少 '='；路径=" << file_path << "；行号=" << line_no << "；结果=跳过");
             continue;
         }
         std::string key = trimCopy(trimmed.substr(0, delimiter));
         std::string value = trimCopy(trimmed.substr(delimiter + 1));
-        if (!key.empty()) {
-            values_[key] = value;
+        if (key.empty()) {
+            ++skipped_lines;
+            LOG_WARNING("[配置][加载] 键名为空；路径=" << file_path << "；行号=" << line_no << "；结果=跳过");
+            continue;
         }
+        if (!section.empty()) {
+            key = section + "." + key;
+        }
+        const auto [it, inserted] = key_lines.emplace(key, line_no);
+        if (!inserted) {
+            LOG_WARNING("[配置][加载] 键重复，后者覆盖；路径=" << file_path << "；键=" << key
+                        << "；上次行号=" << it->second << "；本次行号=" << line_no);
+            it->second = line_no;
+        }
+        values_[key] = value;
     }
 
+    LOG_INFO("[配置][加载] 完成；路径=" << file_path << "；键数=" << values_.size() << "；节数=" << section_count
+             << "；跳过行数=" << skipped_lines << "；结果=成功");
     return true;
 }
 
@@ -88,8 +124,18 @@ bool SettingsManager::saveIni(const std::string& file_path) const {
         }
     }
 
-    std::vector<std::pair<std::string, std::string>> sorted(values_.begin(), values_.end());
-    std::sort(sorted.begin(), sorted.end());
+    // 键按首个 '.' 拆为 [节] 与节内键；无法拆分的键写在所有节之前，保证读回后键名不变。
+    std::vector<std::pair<std::string, std::string>> top_level;
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> sections;
+    for (const auto& [key, value] : values_) {
+        const size_t dot = key.find('.');
+        if (dot == std::string::npos || dot == 0 || dot + 1 == key.size()) {
+            top_level.emplace_back(key, value);
+        } else {
+            sections[key.substr(0, dot)].emplace_back(key.substr(dot + 1), value);
+        }
+    }
+    std::sort(top_level.begin(), top_level.end());
 
     {
         std::ofstream output(temp, std::ios::trunc);
@@ -97,8 +143,21 @@ bool SettingsManager::saveIni(const std::string& file_path) const {
             LOG_WARNING("[配置][保存] 失败；路径=" << file_path << "；原因=无法打开临时文件");
             return false;
         }
-        for (const auto& [key, value] : sorted) {
+        bool need_separator = false;
+        for (const auto& [key, value] : top_level) {
             output << key << "=" << value << "\n";
+            need_separator = true;
+        }
+        for (auto& [section, entries] : sections) {
+            std::sort(entries.begin(), entries.end());
+            if (need_separator) {
+                output << "\n";
+            }
+            output << "[" << section << "]\n";
+            for (const auto& [key, value] : entries) {
+                output << key << "=" << value << "\n";
+            }
+            need_separator = true;
         }
         output.flush();
         if (!output.good()) {
@@ -122,6 +181,8 @@ bool SettingsManager::saveIni(const std::string& file_path) const {
         LOG_WARNING("[配置][保存] 失败；路径=" << file_path << "；原因=替换目标文件失败");
         return false;
     }
+    LOG_INFO("[配置][保存] 完成；路径=" << file_path << "；键数=" << values_.size() << "；节数=" << sections.size()
+             << "；结果=成功");
     return true;
 }
 

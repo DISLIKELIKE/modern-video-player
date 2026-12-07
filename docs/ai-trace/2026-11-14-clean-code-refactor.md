@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-07 | T29 SettingsManager 支持 [section]，保存分节，仓库 INI 转分节；新增 CTest config_settings_manager | 第 6 项 | 构建 0 警告；persistence PASS；键值与 HEAD 一致 |
 | 2026-12-07 | T28 第一档：D3D11 Present 设备丢失检测→fail-session；新增 deviceLost()、MVP_FORCE_RENDER_DEVICE_LOST 注入、--device-lost-check 与 CTest player_device_lost；解密 3 个封装态文件 | 用户选择第一档并确认方案 | 构建 0 警告；CTest 13/13；回归一致；17 样本 PASS；真实 TDR 用户验证通过（停播不崩溃，removed_reason=0x887A0007） |
 | 2026-12-07 | T27 实现 mvp_player.dll（C ABI）；VideoPlayer 新增 hasEnded/hasFailed/lastErrorMessage；新增纯 C CTest sdk_c_api | 用户确认实现方案 | 构建 0 警告；CTest 12/12；12 个导出；回归一致；17 样本 PASS |
 | 2026-12-07 | T27 新增纯 C SDK 头文件草案 include/mvp_sdk/mvp_player.h（未实现、未改 CMake） | 按计划（交付后停止） | C11/C++17/导出模式 /W4 /WX 编译通过 |
@@ -996,6 +997,22 @@
   - 变异检查：把 C 测试中 PAUSED 期望临时改为 PLAYING 单独编译运行，报告 FAIL 并退出 1，证明断言生效（临时程序已删除）。
   - 回归 `logs/after-T27b-Debug.txt`/`-Release.txt` 均 `SIGNATURE IDENTICAL`；17 样本退出 0，17/17 PASS。
 - 结论：通过。
+
+## T29 SettingsManager 支持 [section]（2026-12-07，计划第 5 章第 6 项）
+
+- 需求转译：
+  - 目标：INI 按节分类；读取时 `[section]` 下的键存为 `section.key`，保存时按首个 `.` 分组写出 `[section]`。
+  - 输入/输出：`config/player_settings.ini`；内存键值表；磁盘分节 INI。
+  - 用户确认：节前缀拼接；保存改为分节写出；重复完整键后者覆盖并 Warning；异常节头跳过并 Warning，`[]` 回到无节状态；仓库内 INI 一并转换为分节格式（方案 A）。
+  - 不在范围内：键名语义、`AppSettings` 字段。
+- 修改前：`loadIni` 忽略 `[xxx]` 行（无 `=` 被跳过），同名键静默覆盖；`saveIni` 扁平排序写出。
+- 修改：
+  1. `src/config/settings_manager.cpp`：`loadIni` 识别节头、拼接前缀；异常节头/缺 `=`/空键名跳过并 Warning（含行号）；重复键 Warning（键名、上次行号、本次行号）；入口未加载 Info、完成 Info（键数、节数、跳过行数）。`saveIni` 无 `.` 的键写在最前，其余按节分组、节与节内键排序，临时文件 + 原子替换不变；完成 Info。
+  2. 新增 `tests/settings_manager_tests.cpp` 与 CTest `config_settings_manager`（7 用例：节前缀、空节、异常节头、重复键、旧扁平 CRLF 兼容、分节保存并读回、文件不存在）。
+  3. `config/player_settings.ini` 转为 5 个节（decoder/hotkey/player/renderer/subtitle），与 HEAD 逐项比对 45 个键值一致，节内顺序与 `saveIni` 字节序一致。
+- 兼容性：旧扁平文件仍可读；旧版 exe 读分节文件会丢前缀（回到默认值），已告知用户。
+- 验证：构建 0 警告；`config_settings_manager` Debug/Release 通过；`--settings-persistence-check` 12 项全 true、PASS；统一测试见“T29~T36 统一验证”。
+- 过程记录：首次测试按字节比对失败，原因是 Windows 文本模式写出 CRLF（与修改前一致），测试读取时去掉 `\r` 后通过。
 
 ## 解密与提交记录（2026-12-02）
 
