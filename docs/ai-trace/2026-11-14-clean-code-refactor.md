@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-07 | T32 删除 FrameQueue::flushed_；ThreadSafeQueue stop/setEof 持锁修丢失唤醒；新增 CTest core_frame_queue | 第 1 项（方案 A+a） | 基线 20 次、修改后 50 次全通过 |
 | 2026-12-07 | T31 display/audio_player 日志化；saveAppSettings 改收 AppSettings；解析器 catch 收窄；新增 CTest core_parser_fallbacks；解密 settings_checks.cpp | 第 5、10、7 项 | 构建 0 警告；解析回退基线与修改后均 6/6 |
 | 2026-12-07 | T30 删除 VideoFilterChain/AudioFilterChain 及文档引用 | 第 8 项 | 构建 0 警告；无残留引用 |
 | 2026-12-07 | T29 SettingsManager 支持 [section]，保存分节，仓库 INI 转分节；新增 CTest config_settings_manager | 第 6 项 | 构建 0 警告；persistence PASS；键值与 HEAD 一致 |
@@ -1034,6 +1035,17 @@
 - 加密处理：`src/diagnostics/settings_checks.cpp` 开工时为 `%TSD-Header-###%` 封装态；`git hash-object` 与 HEAD blob 一致，密文备份至 `encrypted-originals/src/diagnostics/settings_checks.cpp`（复查头为 `%TSD`），明文由 `git cat-file -p` 取出且 `git hash-object --no-filters` 与 HEAD 一致，编辑后落位为明文（无 BOM、LF）。
 - 验证：构建 0 警告；非播放 CTest 8/8；`--settings-persistence-check` PASS。
 - 未覆盖：display 各初始化失败分支与纹理更新失败分支需真实设备异常才会触发。
+
+## T32 帧队列与包队列（2026-12-07，第 1 项）
+
+- 并发依据：已读 `LLFC-Concurrency/90-AI检索入口.md`、`06-条件变量与线程安全队列.md`、`15-基于锁的队列和栈.md`；知识库为教学示例，未提供关闭/超时协议，结论来自代码分析。
+- 核实结论：
+  1. `FrameQueue::flushed_` 无效：所有读取都在持 `mutex_` 时，而 `flush()` 在同一把锁内置 true、通知、置 false，被唤醒线程重新拿到锁时已是 false；真正使等待者退出的是 `generation_` 自增。
+  2. `ThreadSafeQueue`（包队列：解封装 1 生产、解码 1 消费，及 1 处诊断）与 `FrameQueue`（帧队列）只共享“锁 + 条件变量 + 世代号”骨架，接口语义不同，不合并（用户确认方案 A）。
+  3. `ThreadSafeQueue::stop()/setEof()` 无锁改标志再通知，存在丢失唤醒：等待者检查谓词后、入睡前收到的通知会丢失，最坏多等一个超时周期（包队列为 20ms）。用户选择本次修复。
+- 修改：`include/core/frame_queue.h` 删除 `flushed_` 及 6 处读写；`include/thread_safe_queue.h` 的 `stop()/setEof()/start()` 持 `mutex_` 修改标志，通知在锁外；`src/main.cpp` 删除未使用的 `thread_safe_queue.h`。
+- 测试：新增 `tests/frame_queue_tests.cpp` 与 CTest `core_frame_queue`（8 用例：flush 立即唤醒阻塞 push/pop、清空后可用、超时计数、stop/EOF 立即唤醒阻塞 pop/push、stop 后仍可取出已入队元素）。修改前 20 次全通过（丢失唤醒窗口窄，测试主要证明行为不变），修改后 50 次全通过。
+- 验证：构建 0 警告；非播放 CTest 9/9。
 
 ## 解密与提交记录（2026-12-02）
 

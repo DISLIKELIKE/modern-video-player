@@ -48,7 +48,7 @@ class FrameQueue {
 
 public:
 
-    explicit FrameQueue(size_t capacity = 8) : capacity_(capacity), flushed_(false) {}
+    explicit FrameQueue(size_t capacity = 8) : capacity_(capacity) {}
 
     ~FrameQueue() = default;
 
@@ -62,11 +62,11 @@ public:
 
         const bool has_space = not_full_.wait_for(lock, timeout, [this, observed_generation] {
 
-            return queue_.size() < capacity_ || flushed_.load() || generation_.load() != observed_generation;
+            return queue_.size() < capacity_ || generation_.load() != observed_generation;
 
         });
 
-        if (!has_space || flushed_.load() || generation_.load() != observed_generation) {
+        if (!has_space || generation_.load() != observed_generation) {
 
             if (!has_space) {
 
@@ -98,7 +98,7 @@ public:
 
         const bool has_item = not_empty_.wait_for(lock, timeout, [this, observed_generation] {
 
-            return !queue_.empty() || flushed_.load() || generation_.load() != observed_generation;
+            return !queue_.empty() || generation_.load() != observed_generation;
 
         });
 
@@ -132,13 +132,9 @@ public:
 
         generation_.fetch_add(1);
 
-        flushed_.store(true);
-
         not_empty_.notify_all();
 
         not_full_.notify_all();
-
-        flushed_.store(false);
 
     }
 
@@ -271,8 +267,6 @@ private:
     size_t peak_size_{0};
 
     uint64_t push_timeout_count_{0};
-
-    std::atomic<bool> flushed_;
 
     std::atomic<uint64_t> generation_{1};
 

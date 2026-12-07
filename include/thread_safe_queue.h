@@ -228,9 +228,17 @@ public:
 
 
 
+    // Flags change under mutex_ so a waiter between predicate check and sleep cannot miss the notify.
+
     void stop() {
 
-        stopped_.store(true);
+        {
+
+            std::lock_guard<std::mutex> lock(mutex_);
+
+            stopped_.store(true);
+
+        }
 
         cv_.notify_all();
 
@@ -239,6 +247,8 @@ public:
 
 
     void start() {
+
+        std::lock_guard<std::mutex> lock(mutex_);
 
         stopped_.store(false);
 
@@ -250,7 +260,13 @@ public:
 
     void setEof(bool eof) {
 
-        eof_.store(eof);
+        {
+
+            std::lock_guard<std::mutex> lock(mutex_);
+
+            eof_.store(eof);
+
+        }
 
         cv_.notify_all();
 

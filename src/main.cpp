@@ -58,8 +58,6 @@
 
 #include "subtitle/subtitle_timeline.h"
 
-#include "thread_safe_queue.h"
-
 #if __has_include(<SDL2/SDL.h>)
 #include <SDL2/SDL.h>
 #elif __has_include(<SDL.h>)
