@@ -202,6 +202,8 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-08 | T37~T40 统一验证 | 提交前验证 | CTest 两配置 18/18；回归 IDENTICAL；17 样本 PASS；OpenGL 套件 25/25；三后端字幕与播放 PASS；4K/高码率 late_drops FAIL 经对照为既有现象 |
+| 2026-12-08 | T40 OpenGL/D3D11 渲染器按职责拆为私有头与多个 .cpp（gl_detail / d3d11_detail） | 用户要求文件不超过 2000 行 | 构建 0 警告；非播放 CTest 11/11；最大文件 1953 行 |
 | 2026-12-08 | T40b 两个渲染器的字幕绘制合并为 d2d_subtitle_painter 并拆成小函数；补 d2d_subtitle_geometry.h 缺失的 <array> | 两函数各约 910 行、嵌套约 20 层且逻辑重复 | 构建 0 警告；非播放 CTest 11/11；字幕画面待人工确认 |
 | 2026-12-08 | T39 OpenGL/D3D11 渲染器共用代码抽到 renderer_common.h / d2d_subtitle_geometry.h / dxgi_helpers.h；10 个实现不同的同名函数统一为一份 | 两个渲染器约 1100 行重复 | 构建 0 警告；非播放 CTest 11/11；弹窗测试待统一执行 |
 | 2026-12-08 | T38 player_core.cpp 去除代码行间单个空行；按职责拆为 6 个 .cpp 与内部头 player_core_internal.h | 用户要求便于阅读（约 2000 行） | 构建 0 警告；非播放 CTest 11/11；主文件 1073 行；弹窗测试待统一执行 |
@@ -1192,6 +1194,34 @@
 - 验证（AI 执行，不弹窗）：Debug/Release 构建 0 警告 0 错误；非播放 CTest 两配置 11/11。
 - 未验证（按用户决定不做截图基准）：字幕画面是否与修改前一致。自动测试（CTest、回归签名、17 样本）不检查字幕像素，需用户在 OpenGL 与 D3D11 下人工查看：普通字幕、多行与上/中/下对齐、`\pos` 定位、旋转与缩放、矩形与矢量裁剪（含反向）、矢量绘图字幕、位图字幕（PGS/DVB）、卡拉 OK 高亮、描边、阴影、背景框（BorderStyle=3）、淡入淡出与样式过渡。
 - 改动前快照：`tmp/t40/snap`（两个渲染器与 CMakeLists.txt）。
+
+## T40 OpenGL/D3D11 渲染器按职责拆分文件（2026-12-08）
+
+- 需求：T40b 后 `opengl_video_renderer.cpp` 仍 5562 行、`d3d11_video_renderer.cpp` 2984 行，用户要求降到 2000 行以下。纯搬移，不改函数体。
+- 修改：
+  1. 两个渲染器原匿名命名空间中的辅助类型、函数、常量（含 GLSL 着色器源码）移入私有头，分别放在 `vp::render::gl_detail` 与 `vp::render::d3d11_detail`。两边有同名但内容不同的定义（控件布局常量、`transferName`、`compileShader` 等），使用各自的命名空间以免链接时被当成同一实体。移入头文件后，函数加 `inline`（`static` 改为 `inline`），OpenGL 的全局函数表 `GlFunctions g_gl;` 改为 `inline` 变量，保证多个 .cpp 共享同一份。
+  2. `Impl` 类定义移入私有头，成员函数按职责分到多个 .cpp：
+     - OpenGL：`opengl_renderer_internal.h`（GL 加载、色彩管线、着色器源码，727 行）、`opengl_platform_support.h`（`_WIN32` 下的原生 D3D 互操作、输出绑定、诊断、GDI 表面，以及非 Windows 的替代实现，1225 行）、`opengl_video_renderer_impl.h`（484 行）、`opengl_video_renderer.cpp`（初始化、渲染循环、纹理上传、输出色彩、对外转发，1152 行）、`opengl_overlay.cpp`（字幕纹理、OSD、控件，1092 行）、`opengl_input.cpp`（事件与控制请求，486 行）、`opengl_native_interop.cpp`（诊断与原生 D3D/WGL 互操作，440 行）。
+     - D3D11：`d3d11_renderer_internal.h`（994 行）、`d3d11_video_renderer_impl.h`（250 行）、`d3d11_video_renderer.cpp`（设备、交换链、着色器、HDR、渲染、对外转发，1382 行）、`d3d11_input.cpp`（事件、控制请求、叠加层状态与诊断，382 行）。
+  3. 切分点都在预处理深度 0 处，并连同函数前的 `///` 注释一起移动。
+  4. `CMakeLists.txt`：在原有 `MVP_ENABLE_D3D11_RENDERER` / `MVP_ENABLE_OPENGL_RENDERER` 开关下登记新文件。
+- 校验（脚本）：两个渲染器的所有原非空行均出现在输出中（`inline` 前缀与被移除的命名空间包裹行除外）；新增行只有文件头注释、include、命名空间包裹与 `using namespace` 声明。
+- 结果：项目中不再有超过 2000 行的文件；超过 1500 行的只剩 `display.cpp`（1953）、`vulkan_video_renderer.cpp`（1807）、`ass_parser.cpp`（1772），均为单一职责，未拆。
+- 验证（AI 执行，不弹窗）：Debug/Release 构建 0 警告 0 错误；非播放 CTest 两配置 11/11。
+- 未验证：Linux 构建（`opengl_platform_support.h` 内保留了原文件的 `#if !defined(_WIN32)` 分支，未在 Linux 上编译）。
+- 改动前快照：`tmp/t40/snap_t40b`（T40b 完成后的两个渲染器、两个共用头与 CMakeLists.txt）。
+
+## T37~T40 统一验证（2026-12-08，用户授权 AI 执行会弹窗的测试）
+
+- 全量 CTest：Debug、Release 均 18/18（`logs/t40-ctest-full-*.txt`）。
+- 回归签名：`logs/after-T40-Debug.txt`、`logs/after-T40-Release.txt` 与 `logs/refactor-baseline.txt` 比对均 `SIGNATURE IDENTICAL`。
+- 17 样本：`tools\run_all_checks.ps1` 退出 0，17 行无 FAIL（`logs/t40-samples.txt`）。
+- T22 专项：`--frame-step-check`、`--screenshot-check`、`--forced-failsession-check 2200` PASS/0；`MVP_RENDERER_BACKEND=software` 下 `--screenshot-check`、`--seek-burst-serial-check` PASS/0。
+- OpenGL 检查套件 `tools\run_opengl_checks.ps1`：25/25 PASS（OpenGL 原生与拷回播放、10-bit 拷回、立即呈现、交互压力、LUT 与 ICC 输出色彩、DirectWrite 自定义字体集、内嵌 ASS/文字/DVD/PGS 字幕 CLI 与播放、多矩形位图字幕压力、字幕延迟、字幕变换过渡、5 个 ASS 样式/卡拉 OK 裁剪/动画/矢量字体样本）（`logs/t40-opengl-checks.txt`）。
+- 三后端：`--windows-backend-check` PASS（硬解/软解均 D3D11）；分别以 d3d11/opengl/software 运行 `--delay-adjust-check`（卡拉 OK 裁剪、矢量字体变换两个 ASS 样本）与 `--performance-log-check`，9 项全部 PASS，渲染器分别为 D3D11/OpenGL/SoftwareSDL。
+- 音频/seek/HDR：`--d3d11-hdr-output-check`（HEVC 4K 6 声道）、`--numeric-seek-check`、`--paused-seek-serial-check`、`--close-reopen-serial-check`（VP9/Opus）PASS。
+- `--4k-playback-check`（AV1 4K 8 声道 FLAC）与 `--high-bitrate-check`（100 Mbps H.264）FAIL：唯一不满足项为 `late_drops_ok`（判定要求迟到丢帧为 0，实际 1~5 帧），播放推进、音频初始化（8 声道经重采样为 2 声道输出）等其余项均通过。对照：在临时 worktree 构建 HEAD（`0ed7e81`，T37 之前）Release，各跑 3 次：HEAD 4K 丢帧 5/4/4、高码率 2/2/1；当前 4K 4/4/4、高码率 1/1/2，结果同为 FAIL。结论：既有现象（本机性能相关），非 T37~T40 引入；两项不在常规回归与 17 样本套件中。对照 worktree 与目录联接已删除。
+- 待用户人工确认：OpenGL 与 D3D11 下字幕画面（T40b 改了字幕绘制结构，自动检查只验证流程与字段，不比较像素）。
 
 ## 解密与提交记录（2026-12-02）
 

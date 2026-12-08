@@ -464,10 +464,21 @@ if(MVP_ENABLE_SDL_RENDERER)
     list(APPEND MVP_PLAYER_SOURCES src/render/sdl_video_renderer.cpp)
 endif()
 if(MVP_ENABLE_D3D11_RENDERER)
-    list(APPEND MVP_PLAYER_SOURCES src/render/d3d11_video_renderer.cpp)
+    list(APPEND MVP_PLAYER_SOURCES
+        src/render/d3d11_video_renderer.cpp
+        src/render/d3d11_input.cpp
+        src/render/d3d11_renderer_internal.h
+        src/render/d3d11_video_renderer_impl.h)
 endif()
 if(MVP_ENABLE_OPENGL_RENDERER)
-    list(APPEND MVP_PLAYER_SOURCES src/render/opengl_video_renderer.cpp)
+    list(APPEND MVP_PLAYER_SOURCES
+        src/render/opengl_video_renderer.cpp
+        src/render/opengl_overlay.cpp
+        src/render/opengl_input.cpp
+        src/render/opengl_native_interop.cpp
+        src/render/opengl_renderer_internal.h
+        src/render/opengl_platform_support.h
+        src/render/opengl_video_renderer_impl.h)
 endif()
 if(MVP_ENABLE_VULKAN_RENDERER)
     list(APPEND MVP_PLAYER_SOURCES src/render/vulkan_video_renderer.cpp)
