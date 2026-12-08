@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-08 | T39 OpenGL/D3D11 渲染器共用代码抽到 renderer_common.h / d2d_subtitle_geometry.h / dxgi_helpers.h；10 个实现不同的同名函数统一为一份 | 两个渲染器约 1100 行重复 | 构建 0 警告；非播放 CTest 11/11；弹窗测试待统一执行 |
 | 2026-12-08 | T38 player_core.cpp 去除代码行间单个空行；按职责拆为 6 个 .cpp 与内部头 player_core_internal.h | 用户要求便于阅读（约 2000 行） | 构建 0 警告；非播放 CTest 11/11；主文件 1073 行；弹窗测试待统一执行 |
 | 2026-12-08 | T37 视频/音频解码分别拆为 VideoDecoderSession / AudioDecoderSession；RuntimeCounters、解码共享类型移到内部头 | 计划 T22 后续（方案 A；音频部分并入 T37） | 构建 0 警告；非播放 CTest 11/11；弹窗测试待统一执行 |
 | 2026-12-07 | T29~T36 统一验证 | 提交前验证 | 全量 CTest 两配置 18/18；回归两配置 SIGNATURE IDENTICAL；17 样本 PASS |
@@ -1158,6 +1159,23 @@
 - 说明：排版提交会产生大量纯空白改动，查看历史时可用 `git diff -w`、`git blame -w`。
 - 追加（用户确认）：同一规则整理 `src/main.cpp`（1855→970 行）与 `src/core/video_decoder_session.cpp`（1552→856 行），非空行逐行一致；构建 Debug/Release 0 警告 0 错误。并入 T38 排版提交。
 
+## T39 OpenGL/D3D11 渲染器共用代码抽取（2026-12-08）
+
+- 用户确认：按三个模块抽取；6 个同名但实现不同的函数选 B（统一为一份）；单独作为 T39 提交。
+- 比对方法：只取两个渲染器匿名命名空间内第 0 列的函数、类型、constexpr 常量（排除着色器原始字符串内的 GLSL/HLSL 函数与函数内 lambda），按大括号匹配完整函数体，忽略空行比较。结果 86 个相同、17 个不同。
+- 修改：
+  1. 新增 `src/render/renderer_common.h`（36 项，平台无关）：窗口尺寸与渲染区域、数值限制、控件常量、色彩矩阵/传输/色域判断、字符串小工具、字幕对齐分组。
+  2. 新增 `src/render/d2d_subtitle_geometry.h`（54 项，仅 `_WIN32`）：字幕位图哈希与预乘、动画/淡入淡出/样式过渡插值、仿射变换、ASS 矢量解析与几何构建、裁剪区域、卡拉 OK 高亮。
+  3. 新增 `src/render/dxgi_helpers.h`（6 项，仅 `_WIN32`）：`utf8FromWide`、取窗口句柄、DXGI 色彩空间名称与 HDR/高级色彩判断、显卡匹配。
+  4. 三个头文件均为 `src/render` 内部头，定义放在 `vp::render::detail`，函数加 `inline`；两个渲染器在 `vp::render` 内 `using namespace detail;`，原调用点无需改名。
+  5. 方案 B 统一的 10 项：`ColorMatrixKind`、`ColorGamutMode`、`isLimitedRange`、`colorMatrixKind`、`useBt2020GamutMapping`、`stringContainsCaseInsensitive`、`utf8FromWide` 采用 OpenGL 版本；`clampSubtitleAlignment`、`subtitleHorizontalGroup`、`subtitleVerticalGroup` 采用 D3D11 版本（多行写法）。D3D11 的 3 处调用改为传入帧的色彩字段，帧为空时传 `UNSPECIFIED`，结果与原 D3D11 版本对空帧的处理一致（有限范围 / BT.709 / 不做色域映射）；`ColorGamutMode::None` 改为 `Disabled`（数值均为 0）。`ColorMatrixKind` 两边枚举值顺序不同，已确认两边都只用于 switch 分支、未转换为数值传给着色器。
+  6. 其余 7 个不同项保留在各自文件：控件布局常量 5 个（两边取值不同）、`transferName`、`compileShader`。
+  7. `CMakeLists.txt`：`mvp_core` 列出 3 个内部头。
+- 规模：`opengl_video_renderer.cpp` 7717→6425 行，`d3d11_video_renderer.cpp` 5178→3863 行；共用头合计 1403 行。
+- 校验（脚本）：OpenGL 删除的 1166 行非空代码，除被统一替换的 3 行单行写法外均在共用头中逐行存在；D3D11 删除的 1186 行中，未在共用头出现的 28 行全部属于方案 B 统一掉的 D3D11 旧实现。抽取后两个渲染器中不再有这些函数的定义，共用头中各只定义一次。
+- 验证（AI 执行，不弹窗）：Debug/Release 构建 0 警告 0 错误；非播放 CTest 两配置 11/11。
+- 未验证：Linux 构建（OpenGL 渲染器在 Linux 也会编译，`renderer_common.h` 对其可见；两个 Windows 专用头整体包在 `_WIN32` 内）。
+- 待统一验证（会弹窗）：OpenGL 与 D3D11 下的普通字幕、ASS 特效、卡拉 OK、矢量绘图字幕，以及 HDR 样本（PQ/HLG）的色彩；17 样本与回归签名。
 ## 解密与提交记录（2026-12-02）
 
 - 扫描范围：`git diff --name-only` + 未跟踪文件，共 38 项；其中 `doc.7z`、`SESSION_HANDOFF.txt` 按约定不提交，

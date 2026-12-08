@@ -428,6 +428,9 @@ set(MVP_PLAYER_SOURCES
     src/platform/scoped_env_override.cpp
     src/platform/sdl_subsystem.cpp
     src/render/renderer_factory.cpp
+    src/render/renderer_common.h
+    src/render/d2d_subtitle_geometry.h
+    src/render/dxgi_helpers.h
     src/render/output_color_profile.cpp
     src/audio/audio_equalizer.cpp
     src/audio/audio_mixer.cpp
