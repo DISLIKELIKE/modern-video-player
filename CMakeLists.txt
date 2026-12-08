@@ -412,6 +412,8 @@ set(MVP_PLAYER_SOURCES
     src/core/playback_strategy.cpp
     src/core/player_core.cpp
     src/core/video_decoder_resources.cpp
+    src/core/video_decoder_session.cpp
+    src/core/audio_decoder_session.cpp
     src/core/control_mailbox.cpp
     src/platform/env.cpp
     src/platform/platform_capabilities.cpp

@@ -41,7 +41,11 @@ extern "C" {
 
 #include "core/clock.h"
 #include "core/playback_strategy.h"
+#include "core/audio_decoder_session.h"
+#include "core/decode_types.h"
 #include "core/player_types.h"
+#include "core/runtime_counters.h"
+#include "core/video_decoder_session.h"
 #include "core/frame.h"
 #include "core/frame_queue.h"
 #include "core/scheduler.h"
@@ -249,16 +253,6 @@ public:
 
 private:
 
-    enum class FailureRecoveryPolicy {
-
-        EmitOnly,
-
-        StopPlayback,
-
-        FailSession
-
-    };
-
     enum class SessionState {
 
         Closed,
@@ -347,63 +341,9 @@ private:
 
 
 
-    struct AvPacketDeleter {
-
-        void operator()(AVPacket* packet) const noexcept {
-
-            if (packet) {
-
-                av_packet_free(&packet);
-
-            }
-
-        }
-
-    };
-
-
-
-    using PacketPtr = std::unique_ptr<AVPacket, AvPacketDeleter>;
-
-    struct DemuxPacket {
-
-        PacketPtr packet;
-
-        TimelineSerial serial{kInvalidTimelineSerial};
-
-    };
-
-    using PacketQueue = ThreadSafeQueue<DemuxPacket>;
-
-
-
     bool initDecoders(const PlaybackOpenPlan& plan);
 
     void releaseDecoders();
-
-    bool tryConfigureHardwareDecode(const AVCodec* codec,
-                                    AVCodecContext* codec_ctx,
-                                    decoder::DecoderBackend backend);
-
-    bool configureHardwareFramesContext(AVCodecContext* codec_ctx);
-
-    bool configureD3D11HardwareFramesContext(AVCodecContext* codec_ctx);
-
-    static AVPixelFormat selectVideoPixelFormat(AVCodecContext* ctx, const AVPixelFormat* pix_fmts);
-
-    static AVPixelFormat selectSoftwarePixelFormat(const AVPixelFormat* pix_fmts);
-
-    bool prepareVideoOutputFrame(AVFrame* decoded_frame, VideoFrame& out);
-
-    bool ensureVideoScaler(const AVFrame* src_frame);
-
-    bool convertVideoFrameToYuv420(const AVFrame* src_frame, AVFrame* dst_frame);
-
-    void releaseVideoScaler();
-
-    bool ensureAudioResampler(const AVFrame* frame);
-
-    void releaseAudioResampler();
 
     void configureFrameQueues(const MediaInfo& info);
 
@@ -440,20 +380,6 @@ private:
                               const char* reason,
                               FailureRecoveryPolicy policy);
 
-    // Failure captured under a codec lock; handled only after the lock is released.
-    struct PendingRuntimeFailure {
-        bool pending{false};
-        ErrorCode code{ErrorCode::None};
-        const char* message{nullptr};
-        const char* reason{nullptr};
-        FailureRecoveryPolicy policy{FailureRecoveryPolicy::EmitOnly};
-    };
-    static bool deferRuntimeFailure(PendingRuntimeFailure& failure,
-                                    ErrorCode code,
-                                    const char* message,
-                                    const char* reason,
-                                    FailureRecoveryPolicy policy);
-
     void requestDeferredStop();
 
     void serviceDeferredStop();
@@ -465,10 +391,6 @@ private:
     bool decodeVideoFrame(VideoFrame& out);
 
     bool decodeAudioFrame(AudioFrame& out);
-
-    bool decodeVideoFrameLocked(VideoFrame& out, PendingRuntimeFailure& failure);
-
-    bool decodeAudioFrameLocked(AudioFrame& out, PendingRuntimeFailure& failure);
 
     bool renderFrame(VideoFrame&& frame);
 
@@ -624,45 +546,9 @@ private:
 
 
 
-    CodecContextPtr video_codec_ctx_;
+    VideoDecoderSession video_decoder_;
 
-    CodecContextPtr audio_codec_ctx_;
-
-    BufferRefPtr video_hw_device_ctx_;
-
-    AVPixelFormat video_hw_pixel_fmt_{AV_PIX_FMT_NONE};
-
-    decoder::DecoderBackend video_decoder_backend_{decoder::DecoderBackend::Software};
-
-    SwsContextPtr video_sws_ctx_;
-
-    int video_sws_src_width_{0};
-
-    int video_sws_src_height_{0};
-
-    AVPixelFormat video_sws_src_fmt_{AV_PIX_FMT_NONE};
-
-    SwrContextPtr audio_swr_ctx_;
-
-    uint64_t swr_in_channel_layout_{0};
-
-    uint64_t swr_out_channel_layout_{0};
-
-    int swr_in_channels_{0};
-
-    int swr_out_channels_{0};
-
-    AVSampleFormat swr_in_sample_fmt_{AV_SAMPLE_FMT_NONE};
-
-    AVSampleFormat swr_out_sample_fmt_{AV_SAMPLE_FMT_NONE};
-
-    int swr_in_sample_rate_{0};
-
-    int swr_out_sample_rate_{0};
-
-    AVRational video_time_base_{0, 1};
-
-    AVRational audio_time_base_{0, 1};
+    AudioDecoderSession audio_decoder_;
 
 
 
@@ -744,72 +630,13 @@ private:
 
     std::atomic<int64_t> last_position_emit_ms_{0};
 
-    // Per-session diagnostics counters; reset on open and copied into DiagnosticsSnapshot.
-    struct RuntimeCounters {
-        std::atomic<uint64_t> demux_video_packets{0};
-        std::atomic<uint64_t> demux_audio_packets{0};
-        std::atomic<uint64_t> demux_push_retries{0};
-        std::atomic<uint64_t> demux_dropped_packets{0};
-        std::atomic<uint64_t> demux_ignored_packets{0};
-        std::atomic<uint64_t> demux_queue_drop_packets{0};
-        std::atomic<uint64_t> decode_video_ok{0};
-        std::atomic<uint64_t> decode_audio_ok{0};
-        std::atomic<uint64_t> stale_video_packets_dropped{0};
-        std::atomic<uint64_t> stale_audio_packets_dropped{0};
-        std::atomic<uint64_t> stale_video_frames_dropped{0};
-        std::atomic<uint64_t> stale_audio_frames_dropped{0};
-        std::atomic<uint64_t> stale_audio_submit_frames_dropped{0};
-        std::atomic<uint64_t> stale_render_frames_dropped{0};
-        std::atomic<uint64_t> stale_paused_render_frames_dropped{0};
-        std::atomic<uint64_t> video_packet_dequeue_count{0};
-        std::atomic<uint64_t> video_send_packet_ok{0};
-        std::atomic<int> video_send_packet_last_ret{std::numeric_limits<int>::min()};
-        std::atomic<uint64_t> decode_video_send_eagain{0};
-        std::atomic<uint64_t> decode_audio_send_eagain{0};
-        std::atomic<uint64_t> video_decoder_drain_signals{0};
-        std::atomic<uint64_t> audio_decoder_drain_signals{0};
-        std::atomic<uint64_t> video_native_output_frames{0};
-        std::atomic<uint64_t> video_copy_back_frames{0};
-        std::atomic<uint64_t> video_swscale_frames{0};
-        std::atomic<uint64_t> video_filter_blocked_native_frames{0};
-        std::atomic<uint64_t> audio_submitted_frames{0};
-        std::atomic<uint64_t> render_frames{0};
-        std::atomic<uint64_t> video_copy_back_time_us_total{0};
-        std::atomic<uint64_t> video_swscale_time_us_total{0};
-        std::atomic<uint64_t> video_copy_back_time_us_max{0};
-        std::atomic<uint64_t> video_swscale_time_us_max{0};
-        std::atomic<uint64_t> runtime_failure_stop_requests{0};
-        std::atomic<uint64_t> runtime_failure_fail_sessions{0};
-        std::atomic<uint64_t> illegal_session_transitions{0};
-        std::atomic<uint64_t> illegal_run_transitions{0};
-        std::atomic<uint64_t> illegal_pipeline_transitions{0};
-
-        void reset();
-
-        void fillSnapshot(DiagnosticsSnapshot& out) const;
-    };
-
     RuntimeCounters counters_;
 
     std::atomic<int64_t> last_diag_log_ms_{0};
 
-    std::atomic<int64_t> last_video_decode_issue_log_ms_{0};
-
-    std::atomic<bool> first_video_send_started_logged_{false};
-
-    std::atomic<bool> first_video_send_completed_logged_{false};
-
     std::mutex video_codec_mutex_;
 
     std::mutex audio_codec_mutex_;
-
-    TimelineSerial video_decoder_packet_serial_{kInvalidTimelineSerial};
-
-    TimelineSerial audio_decoder_packet_serial_{kInvalidTimelineSerial};
-
-    bool video_decoder_draining_{false};
-
-    bool audio_decoder_draining_{false};
 
 
 

@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-08 | T37 视频/音频解码分别拆为 VideoDecoderSession / AudioDecoderSession；RuntimeCounters、解码共享类型移到内部头 | 计划 T22 后续（方案 A；音频部分并入 T37） | 构建 0 警告；非播放 CTest 11/11；弹窗测试待统一执行 |
 | 2026-12-07 | T29~T36 统一验证 | 提交前验证 | 全量 CTest 两配置 18/18；回归两配置 SIGNATURE IDENTICAL；17 样本 PASS |
 | 2026-12-07 | T36 公开头文件隔离 FFmpeg：拆出 player_types/renderer_types/timeline_serial/scheduler_policies，video_player.h 前置声明 PlayerCore，新增 mvp_public_header_check | 第 9 项（方案 A） | 构建 0 警告；变异检查有效；非播放 CTest 11/11 |
 | 2026-12-07 | T35 Logger：shared_mutex 隔离写日志与 shutdown，标志改原子；新增 CTest core_logger_shutdown | 第 4 项（方案 A） | 旧 Logger 基线 20/20；修改后两配置各 50/50 |
@@ -1107,6 +1108,30 @@
 - 17 样本：`tools\run_all_checks.ps1` 退出 0，17 行无 FAIL（`logs/t36-samples.txt`）。
 - 运行后仓库 `config/player_settings.ini` 仍为 5 个节、45 个键。
 - 待用户人工确认：交互播放中调音量后按 Q 退出，设置生效且写回后仍为分节格式；日志可见 `[配置][加载] 完成；…节数=5` 与 `[配置][保存] 完成`。
+
+## T37 视频解码拆分为 VideoDecoderSession（2026-12-08，计划 T22 后续）
+
+- 依据：已读 `Architecture-Design/20-按变化场景选择模式.md`（组件组合）、`10`、`30`；`CppQt_KnowledgeBase/10-所有权与生命周期/借用悬挂的三道防线.md`（防线一：作用域内借用，不让借用对象逃逸）。不涉及新的并发设计，锁范围不变。
+- 用户确认：方案 A（新建会话类，由 PlayerCore 持有并编排）；`RuntimeCounters` 移到独立内部头；会弹窗的测试统一后跑；单独作为 T37 提交。
+- 修改前：视频解码约 1100 行与 13 个成员都在 `PlayerCore`（`initDecoders` 视频部分、硬解配置、`get_format` 回调、帧准备与缩放、解码循环）；解码代码之外仅 4 处使用这些成员（帧率估算、后端查询、seek 冲刷、诊断计数重置）。
+- 修改：
+  1. 新增 `include/core/video_decoder_session.h`、`src/core/video_decoder_session.cpp`：`VideoDecoderSession` 持有解码器上下文、硬件设备上下文、硬件像素格式、当前后端、缩放上下文及源尺寸/格式、时间基、包序号、排空标记、3 个日志节流原子量。接口：`open(VideoDecoderOpenRequest, VideoDecoderOpenResult&)`、`decode(VideoFrame&, const VideoDecodeEnvironment&, PendingRuntimeFailure&)`、`flushForSeek()`、`release()`、`resetLogThrottle()`、`isOpen()`、`backend()`、`frameDurationFromFramerate()`。`get_format` 的 `opaque` 改为指向会话（会话为 PlayerCore 的直接成员，地址固定；解码器上下文由会话自身持有并随之释放）。
+  2. 外部依赖经借用结构体在调用时传入，会话不保存：`VideoDecoderOpenRequest`（codec 参数、MediaInfo、后端候选、渲染器、首选硬解）；`VideoDecodeEnvironment`（包队列、计数器、渲染器、滤镜管线、时间线判断与诊断回调）。
+  3. 新增 `include/core/decode_types.h`（`FailureRecoveryPolicy`、`PendingRuntimeFailure`、`deferRuntimeFailure`、`DemuxPacket`、`PacketQueue`，自 `player_core.h` 私有区移出）与 `include/core/runtime_counters.h`（`RuntimeCounters` 原样移出）。
+  4. `PlayerCore`：以 `VideoDecoderSession video_decoder_` 取代 13 个成员与约 10 个私有方法；`initDecoders` 视频部分改为组装请求后调用 `open`，并按原逻辑写回 `startup_decoder_candidates_/selected/fallback_reason`；`decodeVideoFrame` 在原 `video_codec_mutex_` 锁内调用 `decode`，T33 的锁外失败处理不变；`releaseDecoders`、seek 冲刷、帧步长估算、诊断计数重置改为调用会话方法。
+  5. `CMakeLists.txt`：`mvp_core` 新增 `src/core/video_decoder_session.cpp`。
+  6. 函数体与日志文本均原样搬移，仅把对 PlayerCore 状态的访问替换为请求/环境字段；拆分由脚本完成，每条替换校验匹配次数，并校验 `player_core.cpp` 不再引用任何已移出的成员或方法。
+- 规模：`player_core.cpp` 8488→7083 行，`player_core.h` 852→708 行，新会话 .cpp 1551 行。
+- 反模式自检（`50-反模式速查表`）：1 无 bool 表达关键语义的新接口；2 无 3 个以上同类型参数并排（新接口用结构体）；3、5、9 Qt 条目不适用；4 借用环境不作为成员保存（检查 0 处）；6 未使用 Pimpl，不适用；7 新代码无 `shared_ptr`；8 无以指针表示可选返回的新接口；10 无 `volatile`。新文件无裸 new/delete、无 C 风格强转。
+- 验证（AI 执行，不弹窗）：Debug/Release 构建 0 警告 0 错误；非播放 CTest 两配置 11/11。
+- 音频部分（2026-12-08，用户确认并入 T37）：
+  1. 新增 `include/core/audio_decoder_session.h`、`src/core/audio_decoder_session.cpp`：`AudioDecoderSession` 持有音频解码器上下文、重采样上下文与 8 个输入输出参数、时间基、包序号、排空标记；接口 `open(codec参数, 时间基)`、`decode(AudioFrame&, const AudioDecodeEnvironment&, PendingRuntimeFailure&)`、`flushForSeek()`（冲刷、清排空与序号、释放重采样器，与原 seek 行为一致）、`release()`、`isOpen()`。
+  2. 会话不访问 `AudioPlayer`：输出采样格式、采样率、声道数由 PlayerCore 每次调用时从 `audio_player_` 读出填入 `AudioDecodeEnvironment`；`toAvSampleFormat` 留在 player_core.cpp（`startAudioConsumer` 仍使用）；格式为 NONE 时回退 S16 的逻辑保留在会话内；原重采样入口的 `audio_player_` 已初始化检查由外层 `decodeAudioFrame` 先行完成。
+  3. PlayerCore 以 `AudioDecoderSession audio_decoder_` 取代 14 个成员与 3 个私有方法；`initDecoders` 音频部分、`releaseDecoders`、seek 冲刷及 4 处“是否有音频解码器”判断改为调用会话；锁仍为 `audio_codec_mutex_`，T33 锁外失败处理不变。
+  4. 规模：`player_core.cpp` 7083→6551 行（非空行 3284），`player_core.h` 708→679 行，新会话 .cpp 588 行。脚本内不再使用仅大小写不同的变量名。
+  5. 自检：无裸 new/delete、无 shared_ptr、借用环境未存为成员；`swr_convert` 调用处保留原有的 `(const uint8_t**)` C 风格强转（原样搬移，未顺带修改）。
+  6. 验证：Debug/Release 构建 0 警告 0 错误；非播放 CTest 两配置 11/11。
+- 待统一验证（会弹窗）：全量 CTest、回归签名、17 样本（含多声道/不同采样率，覆盖重采样）；有声播放、seek 后声音恢复、倍速播放；`--frame-step-check`、`--screenshot-check`、`--forced-failsession-check`；`MVP_RENDERER_BACKEND=software` 下 `--screenshot-check` 与 `--seek-burst-serial-check`；d3d11/opengl/software 各播放一次。
 
 ## 解密与提交记录（2026-12-02）
 
