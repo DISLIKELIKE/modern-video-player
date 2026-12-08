@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-08 | T38 player_core.cpp 去除代码行间单个空行；按职责拆为 6 个 .cpp 与内部头 player_core_internal.h | 用户要求便于阅读（约 2000 行） | 构建 0 警告；非播放 CTest 11/11；主文件 1073 行；弹窗测试待统一执行 |
 | 2026-12-08 | T37 视频/音频解码分别拆为 VideoDecoderSession / AudioDecoderSession；RuntimeCounters、解码共享类型移到内部头 | 计划 T22 后续（方案 A；音频部分并入 T37） | 构建 0 警告；非播放 CTest 11/11；弹窗测试待统一执行 |
 | 2026-12-07 | T29~T36 统一验证 | 提交前验证 | 全量 CTest 两配置 18/18；回归两配置 SIGNATURE IDENTICAL；17 样本 PASS |
 | 2026-12-07 | T36 公开头文件隔离 FFmpeg：拆出 player_types/renderer_types/timeline_serial/scheduler_policies，video_player.h 前置声明 PlayerCore，新增 mvp_public_header_check | 第 9 项（方案 A） | 构建 0 警告；变异检查有效；非播放 CTest 11/11 |
@@ -1132,6 +1133,30 @@
   5. 自检：无裸 new/delete、无 shared_ptr、借用环境未存为成员；`swr_convert` 调用处保留原有的 `(const uint8_t**)` C 风格强转（原样搬移，未顺带修改）。
   6. 验证：Debug/Release 构建 0 警告 0 错误；非播放 CTest 两配置 11/11。
 - 待统一验证（会弹窗）：全量 CTest、回归签名、17 样本（含多声道/不同采样率，覆盖重采样）；有声播放、seek 后声音恢复、倍速播放；`--frame-step-check`、`--screenshot-check`、`--forced-failsession-check`；`MVP_RENDERER_BACKEND=software` 下 `--screenshot-check` 与 `--seek-burst-serial-check`；d3d11/opengl/software 各播放一次。
+
+## T38 player_core.cpp 排版整理与按职责拆分（2026-12-08）
+
+- 需求：`player_core.cpp`（T37 后 6551 行，非空 3284 行）阅读不便，用户要求整理到 2000 行左右。
+- 用户确认：去掉代码行之间的单个空行；按职责拆成 6 个文件（含状态机）；提交方式 a：T37 先单独提交，T38 分“排版”与“拆分”两次提交；会弹窗的测试统一后跑。
+- 修改：
+  1. 排版：原文件几乎每行代码后都跟一行空行。规则为单个空行删除、连续多个空行压成一个；不改任何非空行。结果 6551→3544 行，非空行 3284 不变且逐行顺序一致（脚本校验）。原文件无原始字符串、续行符、块注释，空行删除不影响语义。
+  2. 拆分：成员函数连同其前置 `///` 注释整块原样搬移，类定义与对外接口不变：
+     - `src/core/player_core_state.cpp`：会话/运行/管线状态机、时间线序号、延迟停止与延迟失败、状态发布（21 个函数）。
+     - `src/core/player_core_input.cpp`：`pumpEvents`、章节、AB 循环、逐帧、退出/切项/打开文件请求（21 个）。
+     - `src/core/player_core_subtitle.cpp`：字幕加载、轨道选择、字幕叠加（23 个）。
+     - `src/core/player_core_workers.cpp`：队列配置、解复用线程、音频消费线程、`decodeVideoFrame/decodeAudioFrame` 入口、`reapCompletedWorkers`（9 个）。
+     - `src/core/player_core_diagnostics.cpp`：`getDiagnosticsSnapshot`、`resetDiagnostics`、`maybeLogDiagnostics`、`RuntimeCounters::reset/fillSnapshot`（5 个）。
+     - `src/core/player_core_screenshot.cpp`：截图与最近渲染帧缓存（7 个）。
+     - `player_core.cpp` 保留构造/析构、`open/close/play/pause/stop/seek`、解码器初始化与释放、各类副作用、失败处理、渲染、setter/getter、回调注册与分发。
+  3. 新增内部头 `src/core/player_core_internal.h`（不在 `include/`）：原 `player_core.cpp` 的 include 列表与匿名命名空间中的常量和辅助函数移入 `vp::core::detail`，函数加 `inline`，并在 `vp::core` 内 `using namespace detail;`，使搬移后的函数体无需改动即可编译。
+  4. `CMakeLists.txt`：`mvp_core` 新增上述 6 个 .cpp 与内部头。
+- 校验（脚本）：分块后可逐字节重组为排版后的原文件；所有原非空行在输出中逐条计数齐全（仅匿名命名空间的开闭两行被替换为 `detail` 命名空间）；新增行只有每个文件的 include、命名空间包裹、一行文件说明注释与 `using namespace detail;`。
+- 结果行数：`player_core.cpp` 1073；state 597、input 440、subtitle 367、workers 311、diagnostics 293、screenshot 224；内部头 285。
+- 取舍：辅助函数从匿名命名空间改为头文件内 `inline`，名字对 `vp::core` 内其他翻译单元可见；仅 `player_core*.cpp` 包含该头，构建无重名冲突。头文件中的 `using namespace detail;` 限于 `vp::core` 命名空间，且该头不对外。
+- 验证（AI 执行，不弹窗）：Debug/Release 构建 0 警告 0 错误；非播放 CTest 两配置 11/11。
+- 待统一验证（会弹窗）：与 T37 合并执行，见 T37 节清单。
+- 说明：排版提交会产生大量纯空白改动，查看历史时可用 `git diff -w`、`git blame -w`。
+- 追加（用户确认）：同一规则整理 `src/main.cpp`（1855→970 行）与 `src/core/video_decoder_session.cpp`（1552→856 行），非空行逐行一致；构建 Debug/Release 0 警告 0 错误。并入 T38 排版提交。
 
 ## 解密与提交记录（2026-12-02）
 

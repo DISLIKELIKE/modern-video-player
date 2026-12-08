@@ -411,6 +411,13 @@ set(MVP_PLAYER_SOURCES
     src/core/scheduler.cpp
     src/core/playback_strategy.cpp
     src/core/player_core.cpp
+    src/core/player_core_diagnostics.cpp
+    src/core/player_core_input.cpp
+    src/core/player_core_internal.h
+    src/core/player_core_screenshot.cpp
+    src/core/player_core_state.cpp
+    src/core/player_core_subtitle.cpp
+    src/core/player_core_workers.cpp
     src/core/video_decoder_resources.cpp
     src/core/video_decoder_session.cpp
     src/core/audio_decoder_session.cpp
