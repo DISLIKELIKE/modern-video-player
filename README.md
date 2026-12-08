@@ -2,7 +2,7 @@
 
 Modern Video Player is a C++17 desktop media player built on FFmpeg and SDL2. The current codebase is a multi-backend player with platform strategy, renderer/decoder fallback, subtitles, diagnostics, regression CLIs, and packaging scripts.
 
-The source version is `1.0.0` with the default prerelease suffix configured as `rc2` in `CMakeLists.txt`.
+The source version is `1.1.0` with no prerelease suffix configured by default in `CMakeLists.txt`.
 
 ## Current Capabilities
 

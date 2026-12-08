@@ -1,5 +1,5 @@
 ﻿cmake_minimum_required(VERSION 3.15)
-project(modern-video-player VERSION 1.0.0 LANGUAGES C CXX)
+project(modern-video-player VERSION 1.1.0 LANGUAGES C CXX)
 if(POLICY CMP0144)
     cmake_policy(SET CMP0144 NEW)
 endif()
@@ -19,7 +19,7 @@ if(WIN32)
     set(CMAKE_SYSTEM_VERSION "10.0.26100.0")
 endif()
 
-set(MVP_VERSION_PRERELEASE "rc2" CACHE STRING "Prerelease suffix without leading dash")
+set(MVP_VERSION_PRERELEASE "" CACHE STRING "Prerelease suffix without leading dash")
 set(MVP_VERSION_BUILD 0 CACHE STRING "Fourth component for Windows file version")
 set(MVP_PRODUCT_NAME "Modern Video Player")
 set(MVP_PACKAGE_VENDOR "modern-video-player")
@@ -635,7 +635,7 @@ if(BUILD_TESTING)
     set_tests_properties(player_async_control PROPERTIES TIMEOUT 60)
     add_test(NAME player_version COMMAND $<TARGET_FILE:${PROJECT_NAME}> --version)
     set_tests_properties(player_version PROPERTIES
-        PASS_REGULAR_EXPRESSION "1\\.0\\.0" TIMEOUT 15)
+        PASS_REGULAR_EXPRESSION "1\\.1\\.0" TIMEOUT 15)
     add_test(NAME player_probe_baseline
         COMMAND $<TARGET_FILE:${PROJECT_NAME}> --probe-file "${CMAKE_SOURCE_DIR}/juren-30s.mp4" --json)
     set_tests_properties(player_probe_baseline PROPERTIES
@@ -817,8 +817,12 @@ if(FFMPEG_DLLS)
     install(FILES ${FFMPEG_DLLS} DESTINATION .)
 endif()
 
-if(EXISTS "${CMAKE_SOURCE_DIR}/docs/reports/V1_0_0_RC1_RELEASE_NOTES.md")
-    install(FILES "${CMAKE_SOURCE_DIR}/docs/reports/V1_0_0_RC1_RELEASE_NOTES.md"
+set(MVP_RELEASE_NOTES_SOURCE "${CMAKE_SOURCE_DIR}/docs/reports/V1_1_0_RELEASE_NOTES.md")
+if(NOT EXISTS "${MVP_RELEASE_NOTES_SOURCE}")
+    set(MVP_RELEASE_NOTES_SOURCE "${CMAKE_SOURCE_DIR}/docs/reports/V1_0_0_RC1_RELEASE_NOTES.md")
+endif()
+if(EXISTS "${MVP_RELEASE_NOTES_SOURCE}")
+    install(FILES "${MVP_RELEASE_NOTES_SOURCE}"
             DESTINATION .
             RENAME RELEASE_NOTES.md)
 endif()

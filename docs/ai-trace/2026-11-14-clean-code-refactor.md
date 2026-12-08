@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-08 | T41 版本号升级为 1.1.0（去掉 rc 后缀）；新增 1.1.0 发布说明并接入打包 | 发布新版本 | 构建 0 警告；CTest 18/18；回归 IDENTICAL；17 样本 PASS；发布包独立运行验证通过 |
 | 2026-12-08 | T37~T40 统一验证 | 提交前验证 | CTest 两配置 18/18；回归 IDENTICAL；17 样本 PASS；OpenGL 套件 25/25；三后端字幕与播放 PASS；4K/高码率 late_drops FAIL 经对照为既有现象 |
 | 2026-12-08 | T40 OpenGL/D3D11 渲染器按职责拆为私有头与多个 .cpp（gl_detail / d3d11_detail） | 用户要求文件不超过 2000 行 | 构建 0 警告；非播放 CTest 11/11；最大文件 1953 行 |
 | 2026-12-08 | T40b 两个渲染器的字幕绘制合并为 d2d_subtitle_painter 并拆成小函数；补 d2d_subtitle_geometry.h 缺失的 <array> | 两函数各约 910 行、嵌套约 20 层且逻辑重复 | 构建 0 警告；非播放 CTest 11/11；字幕画面待人工确认 |
@@ -1222,6 +1223,19 @@
 - 音频/seek/HDR：`--d3d11-hdr-output-check`（HEVC 4K 6 声道）、`--numeric-seek-check`、`--paused-seek-serial-check`、`--close-reopen-serial-check`（VP9/Opus）PASS。
 - `--4k-playback-check`（AV1 4K 8 声道 FLAC）与 `--high-bitrate-check`（100 Mbps H.264）FAIL：唯一不满足项为 `late_drops_ok`（判定要求迟到丢帧为 0，实际 1~5 帧），播放推进、音频初始化（8 声道经重采样为 2 声道输出）等其余项均通过。对照：在临时 worktree 构建 HEAD（`0ed7e81`，T37 之前）Release，各跑 3 次：HEAD 4K 丢帧 5/4/4、高码率 2/2/1；当前 4K 4/4/4、高码率 1/1/2，结果同为 FAIL。结论：既有现象（本机性能相关），非 T37~T40 引入；两项不在常规回归与 17 样本套件中。对照 worktree 与目录联接已删除。
 - 待用户人工确认：OpenGL 与 D3D11 下字幕画面（T40b 改了字幕绘制结构，自动检查只验证流程与字段，不比较像素）。
+
+## T41 版本号升级到 1.1.0 并重新打包（2026-12-08）
+
+- 需求：T37~T40 重构完成后发布新版本。
+- 修改：
+  1. `CMakeLists.txt`：`project(... VERSION 1.1.0 ...)`；`MVP_VERSION_PRERELEASE` 默认值由 `rc2` 改为空（正式版），缓存中残留的旧值需显式 `-DMVP_VERSION_PRERELEASE=` 清除；`player_version` CTest 的期望版本正则由 `1\.0\.0` 改为 `1\.1\.0`。
+  2. 新增 `docs/reports/V1_1_0_RELEASE_NOTES.md`（重构说明、已验证能力、已知问题）；`CMakeLists.txt` 的打包安装改为优先使用该文件，不存在时回退到 `V1_0_0_RC1_RELEASE_NOTES.md`。
+  3. `README.md`、`README_ZH.md` 的版本描述同步为 `1.1.0`、无预发布后缀。
+- 验证：
+  - 配置输出 `Version: 1.1.0`；`--version` 输出 `Modern Video Player 1.1.0`；exe 资源 `FileVersion=1.1.0.0`、`ProductVersion=1.1.0`。
+  - Debug/Release 构建 0 警告 0 错误；与版本相关的 CTest（`player_version`、`sdk_c_api`、`plugin_lifecycle`）两配置通过；全量 CTest 两配置 18/18。
+  - 回归签名 Debug/Release 均 `SIGNATURE IDENTICAL`；17 样本退出 0、无 FAIL。
+  - 发布包 `modern-video-player-1.1.0-windows-x64.zip`（86.8 MB，SHA256 `A379D204…7ACE72`）：文件清单含主程序、示例插件、SDL2 与 7 个 FFmpeg 运行库、`RELEASE_NOTES.md`（首行为 `# Modern Video Player 1.1.0`）；解压到独立目录、PATH 仅含系统目录时 `--version`、`--plugin-check`、`--probe-file` 均正常。
 
 ## 解密与提交记录（2026-12-02）
 
