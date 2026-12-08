@@ -202,6 +202,7 @@
 ## 修改历史
 | 日期 | 修改内容 | 原因 | 验证结果 |
 | --- | --- | --- | --- |
+| 2026-12-08 | T40b 两个渲染器的字幕绘制合并为 d2d_subtitle_painter 并拆成小函数；补 d2d_subtitle_geometry.h 缺失的 <array> | 两函数各约 910 行、嵌套约 20 层且逻辑重复 | 构建 0 警告；非播放 CTest 11/11；字幕画面待人工确认 |
 | 2026-12-08 | T39 OpenGL/D3D11 渲染器共用代码抽到 renderer_common.h / d2d_subtitle_geometry.h / dxgi_helpers.h；10 个实现不同的同名函数统一为一份 | 两个渲染器约 1100 行重复 | 构建 0 警告；非播放 CTest 11/11；弹窗测试待统一执行 |
 | 2026-12-08 | T38 player_core.cpp 去除代码行间单个空行；按职责拆为 6 个 .cpp 与内部头 player_core_internal.h | 用户要求便于阅读（约 2000 行） | 构建 0 警告；非播放 CTest 11/11；主文件 1073 行；弹窗测试待统一执行 |
 | 2026-12-08 | T37 视频/音频解码分别拆为 VideoDecoderSession / AudioDecoderSession；RuntimeCounters、解码共享类型移到内部头 | 计划 T22 后续（方案 A；音频部分并入 T37） | 构建 0 警告；非播放 CTest 11/11；弹窗测试待统一执行 |
@@ -1176,6 +1177,22 @@
 - 验证（AI 执行，不弹窗）：Debug/Release 构建 0 警告 0 错误；非播放 CTest 两配置 11/11。
 - 未验证：Linux 构建（OpenGL 渲染器在 Linux 也会编译，`renderer_common.h` 对其可见；两个 Windows 专用头整体包在 `_WIN32` 内）。
 - 待统一验证（会弹窗）：OpenGL 与 D3D11 下的普通字幕、ASS 特效、卡拉 OK、矢量绘图字幕，以及 HDR 样本（PQ/HLG）的色彩；17 样本与回归签名。
+## T40b 两个渲染器的字幕绘制合并为共用绘制器并拆成小函数（2026-12-08）
+
+- 需求：OpenGL `renderSubtitleItemsWithD2D`（918 行）与 D3D11 `drawSubtitleLocked`（911 行）过长、嵌套约 20 层；用户要求改进函数内部，且不做截图基准，直接修改。
+- 修改前证据：两函数中遍历字幕条目的主循环（OpenGL 802 行、D3D11 795 行非空）在统一成员名、变量名（`text_wide`/`text`、`format_hr`/`hr`）、位图插值枚举和空白后逐字相同；各含 14 个同名、同序的 lambda。真正的差异只在循环之外：绘制目标的准备（OpenGL 绑定 GDI DC 并清屏，D3D11 设置目标位图）与 `EndDraw` 后的错误处理。`utf8ToWide` 与 `decodeSubtitleText` 逻辑相同。
+- 修改：
+  1. 新增 `src/render/d2d_subtitle_painter.h/.cpp`（仅 `_WIN32`）：入口 `paintD2DSubtitleItems(resources, items, area)`；`D2DSubtitleResources` 借用绘制目标（`ID2D1RenderTarget*`，D3D11 的 `ID2D1DeviceContext` 为其子类）、两个工厂、字体集、背景画刷与位图查找回调；`D2DSubtitleArea` 传入视频区域、上下边界与字幕时钟。绘制器不保存任何借用指针。
+  2. 原主循环拆为私有方法：`paint`（按条目类型分派）、`paintVectorDrawing`、`paintBitmap`、`paintText`、`createTextLayout`（字体回退与逐段样式）、`buildRunPasses`（逐段画刷与卡拉 OK 裁剪）、`computeItemScale`、`placeItem`（`\pos` 或对齐堆叠）、`buildItemClip`（矩形与矢量裁剪）、`drawWithClip/drawInAllClipRegions`（统一的裁剪压栈/出栈）、`applyPassEffects`、`drawTextPass`。原 14 个 lambda 中重复的 6 组（两处 `push/pop_vector_clip`、两处 `create_color_brush`、`draw_geometry_region`、`draw_with_item_clip`、`draw_box_region`）合并为 `drawWithClip` 与 `createBrush`。最大函数 `paintText` 约 150 行，大括号嵌套最深 6 层（含 2 层命名空间）。
+  3. 两个渲染器保留各自的准备与收尾，中间改为组装资源后调用绘制器；删除各自的 `utf8ToWide` / `decodeSubtitleText` 与只被主循环使用的局部变量。
+  4. 行为取舍：位图字幕统一使用 `D2D1_BITMAP_INTERPOLATION_MODE_LINEAR`（D3D11 原为 `D2D1_INTERPOLATION_MODE_LINEAR`，同为线性插值）；字体格式创建改为“优先字体集、失败再用系统字体”的同一顺序，与两边原逻辑一致。
+  5. 顺带修复：`d2d_subtitle_geometry.h`（T39）缺 `#include <array>`，原先依赖渲染器先包含，新绘制器独立包含时暴露；同时为 `renderer_common.h` 补 `<array>`。
+  6. `CMakeLists.txt`：`mvp_core` 新增绘制器两个文件。
+- 规模：`opengl_video_renderer.cpp` 6425→5562 行，`d3d11_video_renderer.cpp` 3863→2984 行，绘制器 .cpp 886 行。
+- 验证（AI 执行，不弹窗）：Debug/Release 构建 0 警告 0 错误；非播放 CTest 两配置 11/11。
+- 未验证（按用户决定不做截图基准）：字幕画面是否与修改前一致。自动测试（CTest、回归签名、17 样本）不检查字幕像素，需用户在 OpenGL 与 D3D11 下人工查看：普通字幕、多行与上/中/下对齐、`\pos` 定位、旋转与缩放、矩形与矢量裁剪（含反向）、矢量绘图字幕、位图字幕（PGS/DVB）、卡拉 OK 高亮、描边、阴影、背景框（BorderStyle=3）、淡入淡出与样式过渡。
+- 改动前快照：`tmp/t40/snap`（两个渲染器与 CMakeLists.txt）。
+
 ## 解密与提交记录（2026-12-02）
 
 - 扫描范围：`git diff --name-only` + 未跟踪文件，共 38 项；其中 `doc.7z`、`SESSION_HANDOFF.txt` 按约定不提交，

@@ -18,6 +18,7 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <cstring>
 #include <unordered_map>
 

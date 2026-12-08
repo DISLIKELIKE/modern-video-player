@@ -431,6 +431,8 @@ set(MVP_PLAYER_SOURCES
     src/render/renderer_common.h
     src/render/d2d_subtitle_geometry.h
     src/render/dxgi_helpers.h
+    src/render/d2d_subtitle_painter.h
+    src/render/d2d_subtitle_painter.cpp
     src/render/output_color_profile.cpp
     src/audio/audio_equalizer.cpp
     src/audio/audio_mixer.cpp

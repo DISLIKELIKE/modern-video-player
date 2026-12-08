@@ -2,6 +2,7 @@
 
 // Helpers shared by the OpenGL and D3D11 renderers; internal to src/render.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cmath>
