@@ -253,6 +253,7 @@
 - （已处理 2026-12-07，T31）saveAppSettings 原 12 个参数签名，已改为接收 `const AppSettings&`。
 - （已核实 2026-12-07，不修改）`--core-playback-behavior-check`、`--ui-interaction-check` 在 Windows 上 FAIL/2 属预期：两者为 Linux 播放门禁（CP-405/CP-406，见 `docs/design/CROSS_PLATFORM_LINUX_MVP_PLAYBACK_GATE_DESIGN_2026-03-26.md`），`src/diagnostics/interaction_checks.cpp` 的总结果要求 `startup_platform == "Linux"`。最近一次 Release 回归中其余功能项全部为 true，仅 `platform_ok=false`。计划文档 T14 把 `--ui-interaction-check` 列为 Windows 验收项属计划笔误；用户决定维持现状。
 - （用户决定不做 2026-12-08）OpenGL/Vulkan 渲染器未接入设备丢失检测（T28 只覆盖 D3D11）。影响范围：仅在手动选择这两个渲染器（配置或 `MVP_RENDERER_BACKEND`）且遇到 TDR 时，预期表现为画面停住并有错误日志，而非会话失败停播（由代码推断，未实测）。SDL 渲染器收到 `SDL_RENDER_DEVICE_RESET`/`SDL_RENDER_TARGETS_RESET` 已自动重建渲染器与纹理（`src/display.cpp`）。重新立项条件：OpenGL 或 Vulkan 成为默认渲染器。
+- （用户决定不做 2026-12-08）T28 第二档：设备丢失后自动重建渲染器并续播。当前行为保持 T28 第一档：D3D11 `Present` 报设备移除/重置时会话失败、停止播放、不崩溃，错误经 `lastErrorMessage()` 可见（已用真实 TDR 验证）；用户可重新打开媒体恢复播放。
 - 用户反馈（2026-12-01，T14 人工验证）：
   1. 播放中 Ctrl+C 无反应。复现（控制台附加后 GenerateConsoleCtrlEvent，%TEMP% 工作目录）：旧 Release 3/3 次进程崩溃退出
      （0xC0000005 / 0xC0000409，未写设置文件）；新 Release 1 次 0xC0000409、2 次挂起。两版均未达到“退出码 0”。
