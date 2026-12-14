@@ -1,4 +1,5 @@
 ﻿#include "decoder/decoder_factory.h"
+#include "platform/ascii_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -33,12 +34,7 @@ const DecoderBackendDescriptor* findDescriptor(DecoderBackend backend) {
     return nullptr;
 }
 
-std::string toLowerAscii(std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return text;
-}
+using platform::toLowerAscii;
 
 bool supportsCodec(const DecoderCapability& capability, const std::string& codec_name) {
     return std::any_of(capability.supported_codecs.begin(),

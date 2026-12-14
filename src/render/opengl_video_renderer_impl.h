@@ -2,6 +2,7 @@
 
 // OpenGLVideoRenderer::Impl definition shared by the opengl_*.cpp files.
 #include "opengl_platform_support.h"
+#include "input/key_action_mapper.h"
 
 namespace vp::render {
 
@@ -19,28 +20,7 @@ public:
     void clear();
     void handleEvents();
     bool shouldQuit() const { return should_quit_.load(); }
-    bool consumeTogglePauseRequest();
-    bool consumeSeekRequest(double& normalized_position);
-    bool consumeSeekDeltaRequest(double& delta_seconds);
-    bool consumeVolumeChangeRequest(float& volume);
-    bool consumeSpeedChangeRequest(double& speed_delta);
-    bool consumeResetSpeedRequest();
-    bool consumeToggleSubtitleRequest();
-    bool consumeSetABRepeatStartRequest();
-    bool consumeSetABRepeatEndRequest();
-    bool consumeClearABRepeatRequest();
-    bool consumeScreenshotRequest();
-    bool consumeStepFrameBackwardRequest();
-    bool consumeStepFrameForwardRequest();
-    bool consumePreviousSubtitleTrackRequest();
-    bool consumeNextSubtitleTrackRequest();
-    bool consumeSubtitleDelayChangeRequest(double& delta_seconds);
-    bool consumeAudioDelayChangeRequest(double& delta_seconds);
-    bool consumeNextChapterRequest();
-    bool consumePreviousChapterRequest();
-    bool consumeNextItemRequest();
-    bool consumePreviousItemRequest();
-    bool consumeOpenFileRequest(std::string& path);
+    bool pollCommand(input::PlaybackCommand& command);
     void setOverlayState(double position, double duration, float volume, bool paused);
     void setSubtitleClock(double subtitle_time_seconds);
     void setSubtitleText(const std::string& text);
@@ -132,35 +112,6 @@ private:
         }
     };
 
-    struct ControlRequests {
-        bool toggle_pause_requested{false};
-        bool seek_requested{false};
-        double seek_ratio{0.0};
-        bool seek_delta_requested{false};
-        double seek_delta_seconds{0.0};
-        bool volume_change_requested{false};
-        float requested_volume{1.0f};
-        bool speed_change_requested{false};
-        double speed_delta{0.0};
-        bool speed_reset_requested{false};
-        bool subtitle_toggle_requested{false};
-        bool ab_repeat_start_requested{false};
-        bool ab_repeat_end_requested{false};
-        bool ab_repeat_clear_requested{false};
-        bool screenshot_requested{false};
-        bool step_frame_backward_requested{false};
-        bool step_frame_forward_requested{false};
-        bool previous_subtitle_track_requested{false};
-        bool next_subtitle_track_requested{false};
-        bool subtitle_delay_change_requested{false};
-        double subtitle_delay_delta_seconds{0.0};
-        bool audio_delay_change_requested{false};
-        double audio_delay_delta_seconds{0.0};
-        bool next_chapter_requested{false};
-        bool previous_chapter_requested{false};
-        bool next_item_requested{false};
-        bool previous_item_requested{false};
-    };
     struct SubtitleSnapshot {
         std::vector<subtitle::SubtitleItem> items;
     };
@@ -193,11 +144,12 @@ private:
     bool refNativeFrame(const AVFrame& frame, PendingVideoFrame& out);
     void renderLoop();
     void pumpEvents();
-    void handleKeyDown(int key_code, SDL_Scancode scancode, unsigned short modifiers, bool is_repeat);
+    void handleKeyDown(int key_code, SDL_Scancode scancode, unsigned short modifiers);
     void handleMouseButtonDown(int mouse_x, int mouse_y, uint8_t button);
     void handleMouseMotion(int mouse_x, int mouse_y);
     void handleMouseButtonUp(uint8_t button);
-    void applyAction(input::PlayerAction action, unsigned short modifiers);
+    static input::PlaybackCommand makeCommand(input::PlaybackCommandType type, double value = 0.0);
+    input::PlaybackCommand volumeCommandFromMouseLocked(int mouse_x, const ControlLayout& layout);
     void requestFullscreenToggle();
     void requestRedraw();
     void requestRedrawIfPaused();
@@ -256,9 +208,6 @@ private:
     void drawOsdOverlay(const PendingVideoFrame* frame, int drawable_width, int drawable_height);
     bool updateSubtitleTextureIfNeeded(const PendingVideoFrame* frame, int drawable_width, int drawable_height);
     SubtitleSnapshot snapshotSubtitleState() const;
-    bool consumeFlagRequest(bool& flag);
-    bool consumeDoubleRequest(bool& requested, double& value, double& out);
-    bool consumeFloatRequest(bool& requested, float& value, float& out);
 
 #if defined(_WIN32)
     struct NativeVideoVertex { float x; float y; float u; float v; };
@@ -318,11 +267,10 @@ private:
     uint64_t last_presented_frame_id_{0};
     bool present_wait_warning_logged_{false};
 
+    input::PlaybackCommandQueue commands_;
+    input::KeyActionMapper key_mapper_;
     std::mutex request_mutex_;
-    ControlRequests requests_{};
-    bool open_file_requested_{false};
-    std::string open_file_path_;
-    float last_nonzero_volume_{1.0f};
+    float drag_volume_{1.0f};
     bool dragging_seek_{false};
     bool dragging_volume_{false};
     bool seek_preview_active_{false};
@@ -354,7 +302,6 @@ private:
     std::vector<std::string> subtitle_track_labels_;
     std::string subtitle_track_feedback_text_;
     std::atomic<uint64_t> subtitle_track_feedback_until_ms_{0};
-    input::HotkeyManager hotkey_manager_{};
 
     GLuint yuv420_program_{0};
     GLint yuv420_tex_y_location_{-1};

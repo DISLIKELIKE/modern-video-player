@@ -446,6 +446,8 @@ set(MVP_PLAYER_SOURCES
     src/subtitle/subtitle_timeline.cpp
     src/config/settings_manager.cpp
     src/input/hotkey_manager.cpp
+    src/input/key_action_mapper.cpp
+    src/input/playback_command.cpp
     src/media/format_support.cpp
     src/streaming/http_stream_downloader.cpp
     src/streaming/hls_manifest_parser.cpp
@@ -586,6 +588,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME core_control_mailbox COMMAND mvp_control_mailbox_tests)
     set_tests_properties(core_control_mailbox PROPERTIES TIMEOUT 30)
+    add_executable(mvp_input_command_tests tests/input_command_tests.cpp)
+    target_link_libraries(mvp_input_command_tests PRIVATE mvp_core)
+    if(MSVC)
+        target_compile_options(mvp_input_command_tests PRIVATE /utf-8 /W4 /external:anglebrackets /external:W0)
+    endif()
+    add_test(NAME input_command COMMAND mvp_input_command_tests)
+    set_tests_properties(input_command PROPERTIES TIMEOUT 15)
     add_executable(mvp_settings_manager_tests tests/settings_manager_tests.cpp)
     target_link_libraries(mvp_settings_manager_tests PRIVATE mvp_core)
     if(MSVC)

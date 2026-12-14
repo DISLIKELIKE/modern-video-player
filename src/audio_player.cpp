@@ -1,4 +1,5 @@
 ﻿#include "audio_player.h"
+#include "platform/ascii_text.h"
 
 #include <algorithm>
 #include <chrono>
@@ -38,12 +39,7 @@ struct AudioOutputProbeResult {
     std::string detail;
 };
 
-std::string toLowerAscii(std::string value) {
-    for (char& ch : value) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
-    return value;
-}
+using platform::toLowerAscii;
 
 std::string formatHresult(HRESULT hr) {
     std::ostringstream oss;

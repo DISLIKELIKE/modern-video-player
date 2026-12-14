@@ -11,22 +11,12 @@ void OpenGLVideoRenderer::Impl::pumpEvents() {
         case SDL_KEYDOWN:
             handleKeyDown(static_cast<int>(event.key.keysym.sym),
                           event.key.keysym.scancode,
-                          static_cast<unsigned short>(event.key.keysym.mod),
-                          event.key.repeat != 0);
+                          static_cast<unsigned short>(event.key.keysym.mod));
             break;
         case SDL_SYSWMEVENT:
-#if defined(_WIN32)
-            if (event.syswm.msg && event.syswm.msg->subsystem == SDL_SYSWM_WINDOWS) {
-                constexpr unsigned int kWmKeyDown = 0x0100;
-                constexpr unsigned int kWmSysKeyDown = 0x0104;
-                const unsigned int message = event.syswm.msg->msg.win.msg;
-                const uintptr_t key = static_cast<uintptr_t>(event.syswm.msg->msg.win.wParam);
-                if ((message == kWmKeyDown || message == kWmSysKeyDown) &&
-                    key == static_cast<uintptr_t>('F')) {
-                    requestFullscreenToggle();
-                }
+            if (input::isWin32FullscreenKey(event)) {
+                requestFullscreenToggle();
             }
-#endif
             break;
         case SDL_WINDOWEVENT:
             if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) SDL_StopTextInput();
@@ -71,14 +61,7 @@ void OpenGLVideoRenderer::Impl::pumpEvents() {
             }
             break;
         case SDL_DROPFILE:
-            {
-                std::lock_guard<std::mutex> lock(request_mutex_);
-                open_file_path_ = event.drop.file ? event.drop.file : "";
-                open_file_requested_ = !open_file_path_.empty();
-                if (event.drop.file) {
-                    SDL_free(event.drop.file);
-                }
-            }
+            input::pushDroppedFile(commands_, event.drop.file);
             break;
         case SDL_MOUSEBUTTONDOWN:
             handleMouseButtonDown(event.button.x, event.button.y, event.button.button);
@@ -123,32 +106,28 @@ void OpenGLVideoRenderer::Impl::handleEvents() {
     }
 }
 
-void OpenGLVideoRenderer::Impl::handleKeyDown(int key_code,
-                                              SDL_Scancode scancode,
-                                              unsigned short modifiers,
-                                              bool is_repeat) {
-    if (is_repeat) return;
-    if (key_code == SDLK_ESCAPE) {
-        if (fullscreen_.load()) requestFullscreenToggle();
-        else should_quit_.store(true);
-        return;
-    }
-    if (key_code == SDLK_RETURN || key_code == SDLK_KP_ENTER) {
+/// 按键交给共享映射器翻译；窗口动作在本地执行，播放动作写入命令队列并刷新 OSD。
+void OpenGLVideoRenderer::Impl::handleKeyDown(int key_code, SDL_Scancode scancode, unsigned short modifiers) {
+    input::KeyPress key;
+    key.key_code = key_code;
+    key.scancode = static_cast<int>(scancode);
+    key.ctrl = (modifiers & KMOD_CTRL) != 0;
+    const input::KeyPressResult result = key_mapper_.handleKeyPress(key, fullscreen_.load(), overlay_volume_.load());
+    if (result.window_effect == input::KeyWindowEffect::ToggleFullscreen) {
         requestFullscreenToggle();
-        return;
+    } else if (result.window_effect == input::KeyWindowEffect::Quit) {
+        should_quit_.store(true);
     }
-    if (key_code == SDLK_f || scancode == SDL_SCANCODE_F) {
-        requestFullscreenToggle();
-        return;
+    if (result.command) {
+        if (result.command->type == input::PlaybackCommandType::SetVolume) {
+            overlay_volume_.store(static_cast<float>(result.command->value));
+        }
+        commands_.push(*result.command);
     }
-    std::optional<input::PlayerAction> action;
-    {
-        std::lock_guard<std::mutex> lock(request_mutex_);
-        action = hotkey_manager_.actionForKey(key_code);
+    if (result.show_osd) {
+        showOsdFor();
+        requestRedraw();
     }
-    if (!action && key_code == SDLK_EQUALS) action = input::PlayerAction::VolumeUp;
-    else if (!action && key_code == SDLK_MINUS) action = input::PlayerAction::VolumeDown;
-    if (action) applyAction(*action, modifiers);
 }
 
 void OpenGLVideoRenderer::Impl::handleMouseButtonDown(int mouse_x, int mouse_y, uint8_t button) {
@@ -156,6 +135,7 @@ void OpenGLVideoRenderer::Impl::handleMouseButtonDown(int mouse_x, int mouse_y, 
 
     showOsdFor();
     bool request_fullscreen_toggle = false;
+    std::optional<input::PlaybackCommand> command;
     {
         std::lock_guard<std::mutex> lock(request_mutex_);
         const ControlLayout layout = computeControlLayout(width_.load(), height_.load());
@@ -170,23 +150,19 @@ void OpenGLVideoRenderer::Impl::handleMouseButtonDown(int mouse_x, int mouse_y, 
         hover_volume_ = pointInRect(mouse_x, mouse_y, layout.volume_hit_box);
         hover_fullscreen_button_ = pointInRect(mouse_x, mouse_y, layout.fullscreen_button);
         if (hover_previous_item_button_) {
-            requests_.previous_item_requested = true;
+            command = makeCommand(input::PlaybackCommandType::PreviousItem);
         } else if (hover_play_button_) {
-            requests_.toggle_pause_requested = true;
+            command = makeCommand(input::PlaybackCommandType::TogglePause);
         } else if (hover_next_item_button_) {
-            requests_.next_item_requested = true;
+            command = makeCommand(input::PlaybackCommandType::NextItem);
         } else if (hover_subtitle_previous_button_) {
-            requests_.previous_subtitle_track_requested = true;
+            command = makeCommand(input::PlaybackCommandType::PreviousSubtitleTrack);
         } else if (hover_subtitle_next_button_) {
-            requests_.next_subtitle_track_requested = true;
+            command = makeCommand(input::PlaybackCommandType::NextSubtitleTrack);
         } else if (hover_mute_button_) {
-            const float current = clampVolume(overlay_volume_.load());
-            float next = current > 0.0001f ? 0.0f : std::max(0.5f, clampVolume(last_nonzero_volume_));
-            if (current > 0.0001f) {
-                last_nonzero_volume_ = current;
-            }
-            requests_.requested_volume = next;
-            requests_.volume_change_requested = true;
+            const float next = key_mapper_.muteToggleTarget(overlay_volume_.load());
+            command = makeCommand(input::PlaybackCommandType::SetVolume, next);
+            drag_volume_ = next;
             overlay_volume_.store(next);
         } else if (hover_fullscreen_button_) {
             request_fullscreen_toggle = true;
@@ -197,12 +173,11 @@ void OpenGLVideoRenderer::Impl::handleMouseButtonDown(int mouse_x, int mouse_y, 
                                              static_cast<double>(std::max(1, layout.progress_track.w)));
         } else if (hover_volume_) {
             dragging_volume_ = true;
-            const float next_volume = static_cast<float>(clampRatio(static_cast<double>(mouse_x - layout.volume_track.x) /
-                                                                    static_cast<double>(std::max(1, layout.volume_track.w))));
-            requests_.requested_volume = next_volume;
-            requests_.volume_change_requested = true;
-            overlay_volume_.store(next_volume);
+            command = volumeCommandFromMouseLocked(mouse_x, layout);
         }
+    }
+    if (command) {
+        commands_.push(*command);
     }
     if (request_fullscreen_toggle) {
         requestFullscreenToggle();
@@ -212,6 +187,7 @@ void OpenGLVideoRenderer::Impl::handleMouseButtonDown(int mouse_x, int mouse_y, 
 
 void OpenGLVideoRenderer::Impl::handleMouseMotion(int mouse_x, int mouse_y) {
     showOsdFor();
+    std::optional<input::PlaybackCommand> command;
     {
         std::lock_guard<std::mutex> lock(request_mutex_);
         const ControlLayout layout = computeControlLayout(width_.load(), height_.load());
@@ -230,12 +206,11 @@ void OpenGLVideoRenderer::Impl::handleMouseMotion(int mouse_x, int mouse_y) {
                                              static_cast<double>(std::max(1, layout.progress_track.w)));
         }
         if (dragging_volume_) {
-            const float next_volume = static_cast<float>(clampRatio(static_cast<double>(mouse_x - layout.volume_track.x) /
-                                                                    static_cast<double>(std::max(1, layout.volume_track.w))));
-            requests_.requested_volume = next_volume;
-            requests_.volume_change_requested = true;
-            overlay_volume_.store(next_volume);
+            command = volumeCommandFromMouseLocked(mouse_x, layout);
         }
+    }
+    if (command) {
+        commands_.push(*command);
     }
     requestRedraw();
 }
@@ -244,11 +219,11 @@ void OpenGLVideoRenderer::Impl::handleMouseButtonUp(uint8_t button) {
     if (button != SDL_BUTTON_LEFT) return;
 
     showOsdFor();
+    std::optional<input::PlaybackCommand> command;
     {
         std::lock_guard<std::mutex> lock(request_mutex_);
         if (dragging_seek_) {
-            requests_.seek_ratio = seek_preview_ratio_;
-            requests_.seek_requested = true;
+            command = makeCommand(input::PlaybackCommandType::SeekToRatio, seek_preview_ratio_);
             seek_preview_active_ = false;
             dragging_seek_ = false;
         }
@@ -256,63 +231,25 @@ void OpenGLVideoRenderer::Impl::handleMouseButtonUp(uint8_t button) {
             dragging_volume_ = false;
         }
     }
+    if (command) {
+        commands_.push(*command);
+    }
     requestRedraw();
 }
 
-void OpenGLVideoRenderer::Impl::applyAction(input::PlayerAction action, unsigned short modifiers) {
-    bool should_show_osd = false;
-    {
-        std::lock_guard<std::mutex> lock(request_mutex_);
-        switch (action) {
-        case input::PlayerAction::PlayPause: requests_.toggle_pause_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::SeekBackward:
-        case input::PlayerAction::SeekForward: {
-            const double delta = ((modifiers & KMOD_CTRL) != 0) ? kSeekStepSecondsCtrl : kSeekStepSeconds;
-            requests_.seek_delta_seconds += action == input::PlayerAction::SeekForward ? delta : -delta;
-            requests_.seek_delta_requested = true; should_show_osd = true; break; }
-        case input::PlayerAction::VolumeUp:
-        case input::PlayerAction::VolumeDown: {
-            const float next = clampVolume(overlay_volume_.load() + (action == input::PlayerAction::VolumeUp ? 1.0f : -1.0f) * kVolumeStep);
-            requests_.requested_volume = next; requests_.volume_change_requested = true; overlay_volume_.store(next);
-            if (next > 0.0001f) last_nonzero_volume_ = next; should_show_osd = true; break; }
-        case input::PlayerAction::ToggleMute: {
-            const float current = clampVolume(overlay_volume_.load());
-            float next = current > 0.0001f ? 0.0f : std::max(0.5f, clampVolume(last_nonzero_volume_));
-            if (current > 0.0001f) last_nonzero_volume_ = current;
-            requests_.requested_volume = next; requests_.volume_change_requested = true; overlay_volume_.store(next); should_show_osd = true; break; }
-        case input::PlayerAction::SpeedDown:
-        case input::PlayerAction::SpeedUp: requests_.speed_delta += action == input::PlayerAction::SpeedUp ? kSpeedStep : -kSpeedStep; requests_.speed_change_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::SpeedReset: requests_.speed_reset_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::SetABRepeatStart: requests_.ab_repeat_start_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::SetABRepeatEnd: requests_.ab_repeat_end_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::ClearABRepeat: requests_.ab_repeat_clear_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::TakeScreenshot: requests_.screenshot_requested = true; break;
-        case input::PlayerAction::StepFrameBackward: requests_.step_frame_backward_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::StepFrameForward: requests_.step_frame_forward_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::SubtitleDelayDown:
-        case input::PlayerAction::SubtitleDelayUp: {
-            const double delta = action == input::PlayerAction::SubtitleDelayUp ? 0.1 : -0.1;
-            if ((modifiers & KMOD_CTRL) != 0) { requests_.audio_delay_delta_seconds += delta; requests_.audio_delay_change_requested = true; }
-            else { requests_.subtitle_delay_delta_seconds += delta; requests_.subtitle_delay_change_requested = true; }
-            should_show_osd = true; break; }
-        case input::PlayerAction::SeekTo10Percent: case input::PlayerAction::SeekTo20Percent: case input::PlayerAction::SeekTo30Percent:
-        case input::PlayerAction::SeekTo40Percent: case input::PlayerAction::SeekTo50Percent: case input::PlayerAction::SeekTo60Percent:
-        case input::PlayerAction::SeekTo70Percent: case input::PlayerAction::SeekTo80Percent: case input::PlayerAction::SeekTo90Percent:
-            requests_.seek_ratio = (static_cast<int>(action) - static_cast<int>(input::PlayerAction::SeekTo10Percent) + 1) / 10.0;
-            requests_.seek_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::PreviousChapter: requests_.previous_chapter_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::NextChapter: requests_.next_chapter_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::PreviousItem: requests_.previous_item_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::NextItem: requests_.next_item_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::ToggleSubtitle: requests_.subtitle_toggle_requested = true; should_show_osd = true; break;
-        case input::PlayerAction::ToggleFullscreen: requestFullscreenToggle(); should_show_osd = true; break;
-        case input::PlayerAction::Quit: should_quit_.store(true); break;
-        }
-    }
-    if (should_show_osd) {
-        showOsdFor();
-        requestRedraw();
-    }
+input::PlaybackCommand OpenGLVideoRenderer::Impl::makeCommand(input::PlaybackCommandType type, double value) {
+    input::PlaybackCommand command;
+    command.type = type;
+    command.value = value;
+    return command;
+}
+
+input::PlaybackCommand OpenGLVideoRenderer::Impl::volumeCommandFromMouseLocked(int mouse_x, const ControlLayout& layout) {
+    const float next_volume = static_cast<float>(clampRatio(static_cast<double>(mouse_x - layout.volume_track.x) /
+                                                            static_cast<double>(std::max(1, layout.volume_track.w))));
+    drag_volume_ = next_volume;
+    overlay_volume_.store(next_volume);
+    return makeCommand(input::PlaybackCommandType::SetVolume, next_volume);
 }
 
 void OpenGLVideoRenderer::Impl::requestFullscreenToggle() {
@@ -328,63 +265,13 @@ void OpenGLVideoRenderer::Impl::requestFullscreenToggle() {
     frame_cv_.notify_one();
 }
 
-bool OpenGLVideoRenderer::Impl::consumeFlagRequest(bool& flag) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!flag) return false;
-    flag = false;
-    return true;
-}
+bool OpenGLVideoRenderer::Impl::pollCommand(input::PlaybackCommand& command) { return commands_.tryPop(command); }
 
-bool OpenGLVideoRenderer::Impl::consumeDoubleRequest(bool& requested, double& value, double& out) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!requested) return false;
-    out = value;
-    value = 0.0;
-    requested = false;
-    return true;
-}
-
-bool OpenGLVideoRenderer::Impl::consumeFloatRequest(bool& requested, float& value, float& out) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!requested) return false;
-    out = value;
-    requested = false;
-    return true;
-}
-
-bool OpenGLVideoRenderer::Impl::consumeTogglePauseRequest() { return consumeFlagRequest(requests_.toggle_pause_requested); }
-bool OpenGLVideoRenderer::Impl::consumeSeekRequest(double& normalized_position) { return consumeDoubleRequest(requests_.seek_requested, requests_.seek_ratio, normalized_position); }
-bool OpenGLVideoRenderer::Impl::consumeSeekDeltaRequest(double& delta_seconds) { return consumeDoubleRequest(requests_.seek_delta_requested, requests_.seek_delta_seconds, delta_seconds); }
-bool OpenGLVideoRenderer::Impl::consumeVolumeChangeRequest(float& volume) { const bool ok = consumeFloatRequest(requests_.volume_change_requested, requests_.requested_volume, volume); if (ok && volume > 0.0001f) last_nonzero_volume_ = volume; return ok; }
-bool OpenGLVideoRenderer::Impl::consumeSpeedChangeRequest(double& speed_delta) { return consumeDoubleRequest(requests_.speed_change_requested, requests_.speed_delta, speed_delta); }
-bool OpenGLVideoRenderer::Impl::consumeResetSpeedRequest() { return consumeFlagRequest(requests_.speed_reset_requested); }
-bool OpenGLVideoRenderer::Impl::consumeToggleSubtitleRequest() { return consumeFlagRequest(requests_.subtitle_toggle_requested); }
-bool OpenGLVideoRenderer::Impl::consumeSetABRepeatStartRequest() { return consumeFlagRequest(requests_.ab_repeat_start_requested); }
-bool OpenGLVideoRenderer::Impl::consumeSetABRepeatEndRequest() { return consumeFlagRequest(requests_.ab_repeat_end_requested); }
-bool OpenGLVideoRenderer::Impl::consumeClearABRepeatRequest() { return consumeFlagRequest(requests_.ab_repeat_clear_requested); }
-bool OpenGLVideoRenderer::Impl::consumeScreenshotRequest() { return consumeFlagRequest(requests_.screenshot_requested); }
-bool OpenGLVideoRenderer::Impl::consumeStepFrameBackwardRequest() { return consumeFlagRequest(requests_.step_frame_backward_requested); }
-bool OpenGLVideoRenderer::Impl::consumeStepFrameForwardRequest() { return consumeFlagRequest(requests_.step_frame_forward_requested); }
-bool OpenGLVideoRenderer::Impl::consumePreviousSubtitleTrackRequest() { return consumeFlagRequest(requests_.previous_subtitle_track_requested); }
-bool OpenGLVideoRenderer::Impl::consumeNextSubtitleTrackRequest() { return consumeFlagRequest(requests_.next_subtitle_track_requested); }
-bool OpenGLVideoRenderer::Impl::consumeSubtitleDelayChangeRequest(double& delta_seconds) { return consumeDoubleRequest(requests_.subtitle_delay_change_requested, requests_.subtitle_delay_delta_seconds, delta_seconds); }
-bool OpenGLVideoRenderer::Impl::consumeAudioDelayChangeRequest(double& delta_seconds) { return consumeDoubleRequest(requests_.audio_delay_change_requested, requests_.audio_delay_delta_seconds, delta_seconds); }
-bool OpenGLVideoRenderer::Impl::consumeNextChapterRequest() { return consumeFlagRequest(requests_.next_chapter_requested); }
-bool OpenGLVideoRenderer::Impl::consumePreviousChapterRequest() { return consumeFlagRequest(requests_.previous_chapter_requested); }
-bool OpenGLVideoRenderer::Impl::consumeNextItemRequest() { return consumeFlagRequest(requests_.next_item_requested); }
-bool OpenGLVideoRenderer::Impl::consumePreviousItemRequest() { return consumeFlagRequest(requests_.previous_item_requested); }
-bool OpenGLVideoRenderer::Impl::consumeOpenFileRequest(std::string& path) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!open_file_requested_) return false;
-    path = open_file_path_;
-    open_file_path_.clear();
-    open_file_requested_ = false;
-    return !path.empty();
-}
 void OpenGLVideoRenderer::Impl::setOverlayState(double position, double duration, float volume, bool paused) {
     overlay_position_.store(std::max(0.0, position));
     overlay_duration_.store(std::max(0.0, duration));
     overlay_volume_.store(clampVolume(volume));
+    key_mapper_.noteVolume(clampVolume(volume));
     overlay_paused_.store(paused);
     if (paused) requestRedraw();
 }
@@ -479,8 +366,7 @@ void OpenGLVideoRenderer::Impl::setSubtitleTrackCatalog(const std::vector<std::s
 }
 
 void OpenGLVideoRenderer::Impl::setHotkeyManager(const input::HotkeyManager& hotkey_manager) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    hotkey_manager_ = hotkey_manager;
+    key_mapper_.setHotkeyManager(hotkey_manager);
 }
 
 }  // namespace vp::render

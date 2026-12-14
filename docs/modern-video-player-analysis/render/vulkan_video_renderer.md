@@ -12,7 +12,7 @@ Vulkan 渲染后端。它实现 `IVideoRenderer`、`IPlaybackInputSource` 和 `I
 |---|---|
 | `init` / `close` | 创建和释放 Vulkan 相关状态 |
 | `renderFrame` / `present` / `clear` | 提交并呈现视频帧 |
-| `handleEvents` / `consume*Request` | 窗口输入请求 |
+| `handleEvents` / `pollCommand` | 窗口输入命令（共用 `KeyActionMapper`，支持全部快捷键与拖放） |
 | `setOverlayState` / `setSubtitleText` | 控制栏和字幕文本 |
 | `supportsDirectFrameFormat` | 判断直接帧格式 |
 | `rendererBackendName()` | 返回 Vulkan 后端名 |

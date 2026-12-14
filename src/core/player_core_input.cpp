@@ -229,7 +229,7 @@ bool PlayerCore::stepFrameForward() {
     return stepFrame(1);
 }
 
-/// 驱动显示层事件泵，把键鼠请求翻译为 seek、音量和播放控制。
+/// 驱动显示层事件泵，按先后顺序取出输入命令并翻译为 seek、音量和播放控制。
 void PlayerCore::pumpEvents() {
     serviceDeferredStop();
     if (playback_input_source_) {
@@ -244,110 +244,9 @@ void PlayerCore::pumpEvents() {
         }
         playback_input_source_->handleEvents();
 
-        if (playback_input_source_->consumeTogglePauseRequest()) {
-            if (state_.load() == PlaybackState::Playing) {
-                pause();
-            } else if (state_.load() == PlaybackState::Paused) {
-                play();
-            }
-        }
-
-        double seek_ratio = 0.0;
-        if (playback_input_source_->consumeSeekRequest(seek_ratio)) {
-            const double duration = demuxer_ ? demuxer_->getMediaInfo().duration : 0.0;
-            if (duration > 0.0) {
-                seek(duration * std::max(0.0, std::min(1.0, seek_ratio)));
-            }
-        }
-
-        double seek_delta_seconds = 0.0;
-        if (playback_input_source_->consumeSeekDeltaRequest(seek_delta_seconds) && seek_delta_seconds != 0.0) {
-            const double duration = demuxer_ ? demuxer_->getMediaInfo().duration : 0.0;
-            const double current = position_.load();
-            if (duration > 0.0) {
-                const double target = std::max(0.0, std::min(duration, current + seek_delta_seconds));
-                seek(target);
-            }
-        }
-
-        if (playback_input_source_->consumeNextChapterRequest()) {
-            seekToNextChapter();
-        }
-
-        if (playback_input_source_->consumePreviousChapterRequest()) {
-            seekToPreviousChapter();
-        }
-
-        float volume_request = 0.0f;
-        if (playback_input_source_->consumeVolumeChangeRequest(volume_request)) {
-            setVolume(volume_request);
-        }
-
-        double speed_delta = 0.0;
-        if (playback_input_source_->consumeSpeedChangeRequest(speed_delta) && speed_delta != 0.0) {
-            setPlaybackSpeed(getPlaybackSpeed() + speed_delta);
-        }
-        if (playback_input_source_->consumeResetSpeedRequest()) {
-            setPlaybackSpeed(1.0);
-        }
-
-        double subtitle_delay_delta = 0.0;
-        if (playback_input_source_->consumeSubtitleDelayChangeRequest(subtitle_delay_delta) && subtitle_delay_delta != 0.0) {
-            setSubtitleDelay(getSubtitleDelay() + subtitle_delay_delta);
-        }
-
-        double audio_delay_delta = 0.0;
-        if (playback_input_source_->consumeAudioDelayChangeRequest(audio_delay_delta) && audio_delay_delta != 0.0) {
-            setAudioDelay(getAudioDelay() + audio_delay_delta);
-        }
-
-        if (playback_input_source_->consumeToggleSubtitleRequest()) {
-            toggleSubtitleEnabled();
-        }
-
-        if (playback_input_source_->consumeSetABRepeatStartRequest()) {
-            setABRepeatStart();
-        }
-
-        if (playback_input_source_->consumeSetABRepeatEndRequest()) {
-            setABRepeatEnd();
-        }
-
-        if (playback_input_source_->consumeClearABRepeatRequest()) {
-            clearABRepeat();
-        }
-
-        if (playback_input_source_->consumeScreenshotRequest() && !requestScreenshot()) {
-            LOG_WARNING("Screenshot request failed");
-        }
-
-        if (playback_input_source_->consumeStepFrameBackwardRequest() && !stepFrameBackward()) {
-            LOG_WARNING("Frame step backward request failed");
-        }
-
-        if (playback_input_source_->consumeStepFrameForwardRequest() && !stepFrameForward()) {
-            LOG_WARNING("Frame step forward request failed");
-        }
-        if (playback_input_source_->consumePreviousSubtitleTrackRequest() && !cycleEmbeddedSubtitleTrack(-1)) {
-            LOG_WARNING("Previous embedded subtitle track request failed");
-        }
-        if (playback_input_source_->consumeNextSubtitleTrackRequest() && !cycleEmbeddedSubtitleTrack(1)) {
-            LOG_WARNING("Next embedded subtitle track request failed");
-        }
-
-        // The playlist owner decides whether to switch (and stop); the last item keeps playing.
-        if (playback_input_source_->consumeNextItemRequest()) {
-            next_item_requested_.store(true);
-        }
-
-        if (playback_input_source_->consumePreviousItemRequest()) {
-            previous_item_requested_.store(true);
-        }
-        std::string open_file_path;
-        if (playback_input_source_->consumeOpenFileRequest(open_file_path) && !open_file_path.empty()) {
-            std::lock_guard<std::mutex> lock(open_file_request_mutex_);
-            open_file_path_ = std::move(open_file_path);
-            open_file_requested_ = true;
+        input::PlaybackCommand command;
+        while (playback_input_source_->pollCommand(command)) {
+            applyPlaybackCommand(command);
         }
 
         if (playback_input_source_->shouldQuit()) {
@@ -357,6 +256,83 @@ void PlayerCore::pumpEvents() {
     }
 
     handleABRepeatLoop();
+}
+
+/// 执行一条输入命令；增量为 0 的命令视为无操作。
+void PlayerCore::applyPlaybackCommand(const input::PlaybackCommand& command) {
+    using input::PlaybackCommandType;
+    LOG_DEBUG("[播放核心][输入命令] 执行；命令=" << input::playbackCommandName(command.type)
+              << "；值=" << command.value);
+    switch (command.type) {
+    case PlaybackCommandType::TogglePause:
+        if (state_.load() == PlaybackState::Playing) {
+            pause();
+        } else if (state_.load() == PlaybackState::Paused) {
+            play();
+        }
+        break;
+    case PlaybackCommandType::SeekToRatio:
+    case PlaybackCommandType::SeekBy:
+        applySeekCommand(command);
+        break;
+    case PlaybackCommandType::SetVolume: setVolume(static_cast<float>(command.value)); break;
+    case PlaybackCommandType::ChangeSpeed:
+        if (command.value != 0.0) setPlaybackSpeed(getPlaybackSpeed() + command.value);
+        break;
+    case PlaybackCommandType::ResetSpeed: setPlaybackSpeed(1.0); break;
+    case PlaybackCommandType::ChangeSubtitleDelay:
+        if (command.value != 0.0) setSubtitleDelay(getSubtitleDelay() + command.value);
+        break;
+    case PlaybackCommandType::ChangeAudioDelay:
+        if (command.value != 0.0) setAudioDelay(getAudioDelay() + command.value);
+        break;
+    case PlaybackCommandType::ToggleSubtitle: toggleSubtitleEnabled(); break;
+    case PlaybackCommandType::SetABRepeatStart: setABRepeatStart(); break;
+    case PlaybackCommandType::SetABRepeatEnd: setABRepeatEnd(); break;
+    case PlaybackCommandType::ClearABRepeat: clearABRepeat(); break;
+    case PlaybackCommandType::TakeScreenshot:
+        if (!requestScreenshot()) LOG_WARNING("Screenshot request failed");
+        break;
+    case PlaybackCommandType::StepFrameBackward:
+        if (!stepFrameBackward()) LOG_WARNING("Frame step backward request failed");
+        break;
+    case PlaybackCommandType::StepFrameForward:
+        if (!stepFrameForward()) LOG_WARNING("Frame step forward request failed");
+        break;
+    case PlaybackCommandType::PreviousSubtitleTrack:
+        if (!cycleEmbeddedSubtitleTrack(-1)) LOG_WARNING("Previous embedded subtitle track request failed");
+        break;
+    case PlaybackCommandType::NextSubtitleTrack:
+        if (!cycleEmbeddedSubtitleTrack(1)) LOG_WARNING("Next embedded subtitle track request failed");
+        break;
+    case PlaybackCommandType::PreviousChapter: seekToPreviousChapter(); break;
+    case PlaybackCommandType::NextChapter: seekToNextChapter(); break;
+    // The playlist owner decides whether to switch (and stop); the last item keeps playing.
+    case PlaybackCommandType::PreviousItem: previous_item_requested_.store(true); break;
+    case PlaybackCommandType::NextItem: next_item_requested_.store(true); break;
+    case PlaybackCommandType::OpenFile:
+        if (!command.path.empty()) {
+            std::lock_guard<std::mutex> lock(open_file_request_mutex_);
+            open_file_path_ = command.path;
+            open_file_requested_ = true;
+        }
+        break;
+    }
+}
+
+/// 绝对位置按比例换算为秒；相对位移在当前位置上叠加。时长未知时跳过。
+void PlayerCore::applySeekCommand(const input::PlaybackCommand& command) {
+    const double duration = demuxer_ ? demuxer_->getMediaInfo().duration : 0.0;
+    if (duration <= 0.0) {
+        LOG_DEBUG("[播放核心][输入命令] seek 跳过；命令=" << input::playbackCommandName(command.type)
+                  << "；原因=媒体时长未知");
+        return;
+    }
+    if (command.type == input::PlaybackCommandType::SeekToRatio) {
+        seek(duration * std::max(0.0, std::min(1.0, command.value)));
+    } else if (command.value != 0.0) {
+        seek(std::max(0.0, std::min(duration, position_.load() + command.value)));
+    }
 }
 
 /// 从章节元数据重建有序跳转时间点，供上一章/下一章逻辑复用。

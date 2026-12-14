@@ -17,12 +17,14 @@ VideoFrame::~VideoFrame() {
 
 /// 移动构造只转移帧所有权，不复制底层像素数据。
 VideoFrame::VideoFrame(VideoFrame&& other) noexcept
-    : frame(other.frame), pts(other.pts), duration(other.duration), serial(other.serial), valid(other.valid) {
+    : frame(other.frame), pts(other.pts), duration(other.duration), serial(other.serial), valid(other.valid),
+      is_seek_preview(other.is_seek_preview) {
     other.frame = nullptr;
     other.pts = 0.0;
     other.duration = 0.0;
     other.serial = kInvalidTimelineSerial;
     other.valid = false;
+    other.is_seek_preview = false;
 }
 
 /// 移动赋值会先释放旧帧，再接管新的 `AVFrame` 所有权。
@@ -40,12 +42,14 @@ VideoFrame& VideoFrame::operator=(VideoFrame&& other) noexcept {
     duration = other.duration;
     serial = other.serial;
     valid = other.valid;
+    is_seek_preview = other.is_seek_preview;
 
     other.frame = nullptr;
     other.pts = 0.0;
     other.duration = 0.0;
     other.serial = kInvalidTimelineSerial;
     other.valid = false;
+    other.is_seek_preview = false;
     return *this;
 }
 

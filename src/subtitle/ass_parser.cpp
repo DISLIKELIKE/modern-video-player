@@ -1,4 +1,5 @@
 ﻿#include "subtitle/ass_parser.h"
+#include "platform/ascii_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -68,12 +69,7 @@ std::string trimCopy(const std::string& text) {
     return text.substr(start, end - start);
 }
 
-std::string toLowerAscii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
+using platform::toLowerAscii;
 
 std::string normalizeFieldName(const std::string& value) {
     std::string normalized;
@@ -874,6 +870,335 @@ bool parseTransformTag(const std::string& value,
     return true;
 }
 
+struct TagContext {
+    const std::unordered_map<std::string, SubtitleStyle>& styles;
+    const SubtitleStyle& base_style;
+    SubtitleStyle& cue_style;
+    SubtitleStyle& current_style;
+    SubtitleStyleAnimation& cue_animation;
+    SubtitleStyleAnimation& current_animation;
+    PendingKaraokeState& karaoke_state;
+    DrawingModeState& drawing_mode;
+    bool allow_transform_tags;
+
+    // Override tags update both the running style and the cue-level style.
+    template <typename Apply>
+    void applyToBothStyles(Apply&& apply) {
+        apply(current_style);
+        apply(cue_style);
+    }
+};
+
+using TagHandler = void (*)(TagContext& ctx, const std::string& name, const std::string& value);
+
+template <std::string SubtitleStyle::*Field>
+void applyNonEmptyStringTag(TagContext& ctx, const std::string&, const std::string& value) {
+    const std::string text = trimCopy(value);
+    if (!text.empty()) {
+        ctx.applyToBothStyles([&](SubtitleStyle& style) { style.*Field = text; });
+    }
+}
+
+template <bool SubtitleStyle::*Field>
+void applyBoolFlagTag(TagContext& ctx, const std::string&, const std::string& value) {
+    bool enabled = ctx.current_style.*Field;
+    if (parseBoolFlag(value, enabled)) {
+        ctx.applyToBothStyles([&](SubtitleStyle& style) { style.*Field = enabled; });
+    }
+}
+
+template <SubtitleColor SubtitleStyle::*Field>
+void applyColorTag(TagContext& ctx, const std::string&, const std::string& value) {
+    const SubtitleColor color = parseAssColor(value, ctx.current_style.*Field);
+    ctx.applyToBothStyles([&](SubtitleStyle& style) { style.*Field = color; });
+}
+
+template <SubtitleColor SubtitleStyle::*Field>
+void applyAlphaTag(TagContext& ctx, const std::string&, const std::string& value) {
+    const uint8_t alpha = parseAssAlpha(value, (ctx.current_style.*Field).a);
+    ctx.applyToBothStyles([&](SubtitleStyle& style) { (style.*Field).a = alpha; });
+}
+
+enum class DoubleRule { Any, NonNegative, Positive };
+
+template <double SubtitleStyle::*Field, DoubleRule Rule>
+void applyDoubleFieldTag(TagContext& ctx, const std::string&, const std::string& value) {
+    double parsed = 0.0;
+    if (!parseDouble(value, parsed)) {
+        return;
+    }
+    if constexpr (Rule == DoubleRule::NonNegative) {
+        if (!(parsed >= 0.0)) {
+            return;
+        }
+    } else if constexpr (Rule == DoubleRule::Positive) {
+        if (!(parsed > 0.0)) {
+            return;
+        }
+    }
+    ctx.applyToBothStyles([&](SubtitleStyle& style) { style.*Field = parsed; });
+}
+
+template <void (*Setter)(SubtitleStyle&, double), DoubleRule Rule>
+void applyDoubleSetterTag(TagContext& ctx, const std::string&, const std::string& value) {
+    double parsed = 0.0;
+    if (!parseDouble(value, parsed)) {
+        return;
+    }
+    if constexpr (Rule == DoubleRule::NonNegative) {
+        if (!(parsed >= 0.0)) {
+            return;
+        }
+    }
+    ctx.applyToBothStyles([&](SubtitleStyle& style) { Setter(style, parsed); });
+}
+
+void applyResetTag(TagContext& ctx, const std::string&, const std::string& value) {
+    SubtitleStyle reset_style = ctx.base_style;
+    const std::string style_name = toLowerAscii(trimCopy(value));
+    if (!style_name.empty()) {
+        const auto it = ctx.styles.find(style_name);
+        if (it != ctx.styles.end()) {
+            reset_style = it->second;
+        }
+    }
+    ctx.current_style = reset_style;
+    ctx.cue_style = reset_style;
+    ctx.current_animation = {};
+    ctx.cue_animation = ctx.current_animation;
+}
+
+void applyAllAlphaTag(TagContext& ctx, const std::string&, const std::string& value) {
+    const uint8_t alpha = parseAssAlpha(value, ctx.current_style.primary_color.a);
+    ctx.applyToBothStyles([&](SubtitleStyle& style) {
+        style.primary_color.a = alpha;
+        style.secondary_color.a = alpha;
+        style.outline_color.a = alpha;
+        style.background_color.a = alpha;
+    });
+}
+
+void applyWrapStyleTag(TagContext& ctx, const std::string&, const std::string& value) {
+    int wrap_style = 0;
+    if (parseInt(value, wrap_style) && normalizeWrapStyle(wrap_style, wrap_style)) {
+        ctx.applyToBothStyles([&](SubtitleStyle& style) { style.wrap_style = wrap_style; });
+    }
+}
+
+void applyOriginTag(TagContext& ctx, const std::string&, const std::string& value) {
+    double origin_x = 0.0;
+    double origin_y = 0.0;
+    if (parseOrgTag(value, origin_x, origin_y)) {
+        ctx.applyToBothStyles([&](SubtitleStyle& style) {
+            style.has_rotation_origin = true;
+            style.rotation_origin_x = origin_x;
+            style.rotation_origin_y = origin_y;
+        });
+    }
+}
+
+void applyTransformTag(TagContext& ctx, const std::string&, const std::string& value) {
+    if (!ctx.allow_transform_tags) {
+        return;
+    }
+    SubtitleStyleTransition transition{};
+    if (parseTransformTag(value, ctx.styles, ctx.base_style, ctx.current_style, ctx.current_animation, transition)) {
+        ctx.current_animation.style_transitions.push_back(std::move(transition));
+        ctx.cue_animation = ctx.current_animation;
+    }
+}
+
+void applyDrawingTag(TagContext& ctx, const std::string&, const std::string& value) {
+    int drawing_scale = 0;
+    if (parseInt(value, drawing_scale) && drawing_scale >= 0) {
+        ctx.drawing_mode.scale = drawing_scale;
+    }
+}
+
+void applyClipTag(TagContext& ctx, const std::string& name, const std::string& value) {
+    const bool inverse = name == "iclip";
+    double x1 = 0.0;
+    double y1 = 0.0;
+    double x2 = 0.0;
+    double y2 = 0.0;
+    if (parseRectClip(value, x1, y1, x2, y2)) {
+        ctx.applyToBothStyles([&](SubtitleStyle& style) { setClipRect(style, inverse, x1, y1, x2, y2); });
+        return;
+    }
+
+    int vector_clip_scale = 1;
+    std::string vector_clip_commands;
+    if (parseVectorClipTag(value, vector_clip_scale, vector_clip_commands)) {
+        ctx.applyToBothStyles([&](SubtitleStyle& style) {
+            setVectorClip(style, inverse, vector_clip_scale, vector_clip_commands);
+        });
+    }
+}
+
+void applyMoveTag(TagContext& ctx, const std::string&, const std::string& value) {
+    double x1 = 0.0;
+    double y1 = 0.0;
+    double x2 = 0.0;
+    double y2 = 0.0;
+    bool has_timing = false;
+    double t1_seconds = 0.0;
+    double t2_seconds = 0.0;
+    if (parseMoveTag(value, x1, y1, x2, y2, has_timing, t1_seconds, t2_seconds)) {
+        SubtitleStyleAnimation& animation = ctx.current_animation;
+        animation.has_move = true;
+        animation.move_has_timing = has_timing;
+        animation.move_x1 = x1;
+        animation.move_y1 = y1;
+        animation.move_x2 = x2;
+        animation.move_y2 = y2;
+        animation.move_t1_seconds = t1_seconds;
+        animation.move_t2_seconds = t2_seconds;
+        ctx.cue_animation = animation;
+        ctx.applyToBothStyles([](SubtitleStyle& style) { style.has_position = false; });
+    }
+}
+
+void applySimpleFadeTag(TagContext& ctx, const std::string&, const std::string& value) {
+    double fade_in_seconds = 0.0;
+    double fade_out_seconds = 0.0;
+    if (parseFadTag(value, fade_in_seconds, fade_out_seconds)) {
+        SubtitleStyleAnimation& animation = ctx.current_animation;
+        animation.fade_mode = SubtitleFadeMode::Simple;
+        animation.fade_in_seconds = fade_in_seconds;
+        animation.fade_out_seconds = fade_out_seconds;
+        animation.fade_alpha1 = 0;
+        animation.fade_alpha2 = 255;
+        animation.fade_alpha3 = 0;
+        animation.fade_t1_seconds = 0.0;
+        animation.fade_t2_seconds = 0.0;
+        animation.fade_t3_seconds = 0.0;
+        animation.fade_t4_seconds = 0.0;
+        ctx.cue_animation = animation;
+    }
+}
+
+void applyComplexFadeTag(TagContext& ctx, const std::string&, const std::string& value) {
+    uint8_t alpha1 = 255;
+    uint8_t alpha2 = 255;
+    uint8_t alpha3 = 255;
+    double t1_seconds = 0.0;
+    double t2_seconds = 0.0;
+    double t3_seconds = 0.0;
+    double t4_seconds = 0.0;
+    if (parseFadeTag(value, alpha1, alpha2, alpha3, t1_seconds, t2_seconds, t3_seconds, t4_seconds)) {
+        SubtitleStyleAnimation& animation = ctx.current_animation;
+        animation.fade_mode = SubtitleFadeMode::Complex;
+        animation.fade_in_seconds = 0.0;
+        animation.fade_out_seconds = 0.0;
+        animation.fade_alpha1 = alpha1;
+        animation.fade_alpha2 = alpha2;
+        animation.fade_alpha3 = alpha3;
+        animation.fade_t1_seconds = t1_seconds;
+        animation.fade_t2_seconds = t2_seconds;
+        animation.fade_t3_seconds = t3_seconds;
+        animation.fade_t4_seconds = t4_seconds;
+        ctx.cue_animation = animation;
+    }
+}
+
+void applyKaraokeTag(TagContext& ctx, const std::string& name, const std::string& value) {
+    int duration_centiseconds = 0;
+    if (parseInt(value, duration_centiseconds) && duration_centiseconds >= 0) {
+        ctx.karaoke_state.pending = true;
+        ctx.karaoke_state.duration_centiseconds = duration_centiseconds;
+        ctx.karaoke_state.mode = (name == "kf") ? SubtitleKaraokeMode::Sweep : SubtitleKaraokeMode::Instant;
+    }
+}
+
+void applyAlignmentTag(TagContext& ctx, const std::string&, const std::string& value) {
+    int alignment = 0;
+    if (parseInt(value, alignment) && alignment >= 1 && alignment <= 9) {
+        ctx.applyToBothStyles([&](SubtitleStyle& style) { style.alignment = alignment; });
+    }
+}
+
+void applyLegacyAlignmentTag(TagContext& ctx, const std::string&, const std::string& value) {
+    int alignment = 0;
+    if (parseInt(value, alignment)) {
+        alignment = parseLegacyAlignment(alignment);
+        if (alignment >= 1 && alignment <= 9) {
+            ctx.applyToBothStyles([&](SubtitleStyle& style) { style.alignment = alignment; });
+        }
+    }
+}
+
+void applyPositionTag(TagContext& ctx, const std::string&, const std::string& value) {
+    const size_t comma = value.find(',');
+    if (comma == std::string::npos) {
+        return;
+    }
+    double x = 0.0;
+    double y = 0.0;
+    if (parseDouble(value.substr(0, comma), x) && parseDouble(value.substr(comma + 1), y)) {
+        ctx.applyToBothStyles([&](SubtitleStyle& style) {
+            style.has_position = true;
+            style.position_x = x;
+            style.position_y = y;
+        });
+        ctx.current_animation.has_move = false;
+        ctx.current_animation.move_has_timing = false;
+        ctx.cue_animation = ctx.current_animation;
+    }
+}
+
+const std::unordered_map<std::string, TagHandler>& assTagHandlers() {
+    static const std::unordered_map<std::string, TagHandler> handlers = {
+        {"r", applyResetTag},
+        {"fn", applyNonEmptyStringTag<&SubtitleStyle::font_family>},
+        {"fs", applyDoubleFieldTag<&SubtitleStyle::font_size, DoubleRule::Positive>},
+        {"b", applyBoolFlagTag<&SubtitleStyle::bold>},
+        {"i", applyBoolFlagTag<&SubtitleStyle::italic>},
+        {"u", applyBoolFlagTag<&SubtitleStyle::underline>},
+        {"s", applyBoolFlagTag<&SubtitleStyle::strikeout>},
+        {"c", applyColorTag<&SubtitleStyle::primary_color>},
+        {"1c", applyColorTag<&SubtitleStyle::primary_color>},
+        {"2c", applyColorTag<&SubtitleStyle::secondary_color>},
+        {"3c", applyColorTag<&SubtitleStyle::outline_color>},
+        {"4c", applyColorTag<&SubtitleStyle::background_color>},
+        {"alpha", applyAllAlphaTag},
+        {"1a", applyAlphaTag<&SubtitleStyle::primary_color>},
+        {"2a", applyAlphaTag<&SubtitleStyle::secondary_color>},
+        {"3a", applyAlphaTag<&SubtitleStyle::outline_color>},
+        {"4a", applyAlphaTag<&SubtitleStyle::background_color>},
+        {"bord", applyDoubleSetterTag<setOutline, DoubleRule::NonNegative>},
+        {"shad", applyDoubleSetterTag<setShadow, DoubleRule::NonNegative>},
+        {"xbord", applyDoubleSetterTag<setOutlineX, DoubleRule::NonNegative>},
+        {"ybord", applyDoubleSetterTag<setOutlineY, DoubleRule::NonNegative>},
+        {"xshad", applyDoubleSetterTag<setShadowX, DoubleRule::Any>},
+        {"yshad", applyDoubleSetterTag<setShadowY, DoubleRule::Any>},
+        {"q", applyWrapStyleTag},
+        {"fsp", applyDoubleFieldTag<&SubtitleStyle::spacing, DoubleRule::Any>},
+        {"fscx", applyDoubleFieldTag<&SubtitleStyle::scale_x_percent, DoubleRule::Positive>},
+        {"fscy", applyDoubleFieldTag<&SubtitleStyle::scale_y_percent, DoubleRule::Positive>},
+        {"fr", applyDoubleFieldTag<&SubtitleStyle::rotation_degrees, DoubleRule::Any>},
+        {"frz", applyDoubleFieldTag<&SubtitleStyle::rotation_degrees, DoubleRule::Any>},
+        {"frx", applyDoubleFieldTag<&SubtitleStyle::rotation_x_degrees, DoubleRule::Any>},
+        {"fry", applyDoubleFieldTag<&SubtitleStyle::rotation_y_degrees, DoubleRule::Any>},
+        {"fax", applyDoubleFieldTag<&SubtitleStyle::shear_x, DoubleRule::Any>},
+        {"fay", applyDoubleFieldTag<&SubtitleStyle::shear_y, DoubleRule::Any>},
+        {"org", applyOriginTag},
+        {"t", applyTransformTag},
+        {"p", applyDrawingTag},
+        {"clip", applyClipTag},
+        {"iclip", applyClipTag},
+        {"move", applyMoveTag},
+        {"fad", applySimpleFadeTag},
+        {"fade", applyComplexFadeTag},
+        {"k", applyKaraokeTag},
+        {"kf", applyKaraokeTag},
+        {"ko", applyKaraokeTag},
+        {"an", applyAlignmentTag},
+        {"a", applyLegacyAlignmentTag},
+        {"pos", applyPositionTag},
+    };
+    return handlers;
+}
+
 void applyTagValue(const std::string& name,
                    const std::string& value,
                    const std::unordered_map<std::string, SubtitleStyle>& styles,
@@ -885,451 +1210,21 @@ void applyTagValue(const std::string& name,
                    PendingKaraokeState& karaoke_state,
                    DrawingModeState& drawing_mode,
                    bool allow_transform_tags) {
-    if (name == "r") {
-        SubtitleStyle reset_style = base_style;
-        const std::string style_name = toLowerAscii(trimCopy(value));
-        if (!style_name.empty()) {
-            const auto it = styles.find(style_name);
-            if (it != styles.end()) {
-                reset_style = it->second;
-            }
-        }
-        current_style = reset_style;
-        cue_style = reset_style;
-        current_animation = {};
-        cue_animation = current_animation;
+    const auto& handlers = assTagHandlers();
+    const auto it = handlers.find(name);
+    if (it == handlers.end()) {
         return;
     }
-
-    if (name == "fn") {
-        const std::string font_name = trimCopy(value);
-        if (!font_name.empty()) {
-            current_style.font_family = font_name;
-            cue_style.font_family = font_name;
-        }
-        return;
-    }
-
-    if (name == "fs") {
-        double font_size = 0.0;
-        if (parseDouble(value, font_size) && font_size > 0.0) {
-            current_style.font_size = font_size;
-            cue_style.font_size = font_size;
-        }
-        return;
-    }
-
-    if (name == "b") {
-        bool enabled = current_style.bold;
-        if (parseBoolFlag(value, enabled)) {
-            current_style.bold = enabled;
-            cue_style.bold = enabled;
-        }
-        return;
-    }
-
-    if (name == "i") {
-        bool enabled = current_style.italic;
-        if (parseBoolFlag(value, enabled)) {
-            current_style.italic = enabled;
-            cue_style.italic = enabled;
-        }
-        return;
-    }
-
-    if (name == "u") {
-        bool enabled = current_style.underline;
-        if (parseBoolFlag(value, enabled)) {
-            current_style.underline = enabled;
-            cue_style.underline = enabled;
-        }
-        return;
-    }
-
-    if (name == "s") {
-        bool enabled = current_style.strikeout;
-        if (parseBoolFlag(value, enabled)) {
-            current_style.strikeout = enabled;
-            cue_style.strikeout = enabled;
-        }
-        return;
-    }
-
-    if (name == "c" || name == "1c") {
-        const SubtitleColor color = parseAssColor(value, current_style.primary_color);
-        current_style.primary_color = color;
-        cue_style.primary_color = color;
-        return;
-    }
-
-    if (name == "2c") {
-        const SubtitleColor color = parseAssColor(value, current_style.secondary_color);
-        current_style.secondary_color = color;
-        cue_style.secondary_color = color;
-        return;
-    }
-
-    if (name == "3c") {
-        const SubtitleColor color = parseAssColor(value, current_style.outline_color);
-        current_style.outline_color = color;
-        cue_style.outline_color = color;
-        return;
-    }
-
-    if (name == "4c") {
-        const SubtitleColor color = parseAssColor(value, current_style.background_color);
-        current_style.background_color = color;
-        cue_style.background_color = color;
-        return;
-    }
-
-    if (name == "alpha") {
-        const uint8_t alpha = parseAssAlpha(value, current_style.primary_color.a);
-        current_style.primary_color.a = alpha;
-        current_style.secondary_color.a = alpha;
-        current_style.outline_color.a = alpha;
-        current_style.background_color.a = alpha;
-        cue_style.primary_color.a = alpha;
-        cue_style.secondary_color.a = alpha;
-        cue_style.outline_color.a = alpha;
-        cue_style.background_color.a = alpha;
-        return;
-    }
-
-    if (name == "1a") {
-        const uint8_t alpha = parseAssAlpha(value, current_style.primary_color.a);
-        current_style.primary_color.a = alpha;
-        cue_style.primary_color.a = alpha;
-        return;
-    }
-
-    if (name == "2a") {
-        const uint8_t alpha = parseAssAlpha(value, current_style.secondary_color.a);
-        current_style.secondary_color.a = alpha;
-        cue_style.secondary_color.a = alpha;
-        return;
-    }
-
-    if (name == "3a") {
-        const uint8_t alpha = parseAssAlpha(value, current_style.outline_color.a);
-        current_style.outline_color.a = alpha;
-        cue_style.outline_color.a = alpha;
-        return;
-    }
-
-    if (name == "4a") {
-        const uint8_t alpha = parseAssAlpha(value, current_style.background_color.a);
-        current_style.background_color.a = alpha;
-        cue_style.background_color.a = alpha;
-        return;
-    }
-
-    if (name == "bord") {
-        double outline = 0.0;
-        if (parseDouble(value, outline) && outline >= 0.0) {
-            setOutline(current_style, outline);
-            setOutline(cue_style, outline);
-        }
-        return;
-    }
-
-    if (name == "shad") {
-        double shadow = 0.0;
-        if (parseDouble(value, shadow) && shadow >= 0.0) {
-            setShadow(current_style, shadow);
-            setShadow(cue_style, shadow);
-        }
-        return;
-    }
-
-    if (name == "xbord") {
-        double outline_x = 0.0;
-        if (parseDouble(value, outline_x) && outline_x >= 0.0) {
-            setOutlineX(current_style, outline_x);
-            setOutlineX(cue_style, outline_x);
-        }
-        return;
-    }
-
-    if (name == "ybord") {
-        double outline_y = 0.0;
-        if (parseDouble(value, outline_y) && outline_y >= 0.0) {
-            setOutlineY(current_style, outline_y);
-            setOutlineY(cue_style, outline_y);
-        }
-        return;
-    }
-
-    if (name == "xshad") {
-        double shadow_x = 0.0;
-        if (parseDouble(value, shadow_x)) {
-            setShadowX(current_style, shadow_x);
-            setShadowX(cue_style, shadow_x);
-        }
-        return;
-    }
-
-    if (name == "yshad") {
-        double shadow_y = 0.0;
-        if (parseDouble(value, shadow_y)) {
-            setShadowY(current_style, shadow_y);
-            setShadowY(cue_style, shadow_y);
-        }
-        return;
-    }
-
-    if (name == "q") {
-        int wrap_style = 0;
-        if (parseInt(value, wrap_style) && normalizeWrapStyle(wrap_style, wrap_style)) {
-            current_style.wrap_style = wrap_style;
-            cue_style.wrap_style = wrap_style;
-        }
-        return;
-    }
-
-    if (name == "fsp") {
-        double spacing = 0.0;
-        if (parseDouble(value, spacing)) {
-            current_style.spacing = spacing;
-            cue_style.spacing = spacing;
-        }
-        return;
-    }
-
-    if (name == "fscx") {
-        double scale_x_percent = 0.0;
-        if (parseDouble(value, scale_x_percent) && scale_x_percent > 0.0) {
-            current_style.scale_x_percent = scale_x_percent;
-            cue_style.scale_x_percent = scale_x_percent;
-        }
-        return;
-    }
-
-    if (name == "fscy") {
-        double scale_y_percent = 0.0;
-        if (parseDouble(value, scale_y_percent) && scale_y_percent > 0.0) {
-            current_style.scale_y_percent = scale_y_percent;
-            cue_style.scale_y_percent = scale_y_percent;
-        }
-        return;
-    }
-
-    if (name == "fr" || name == "frz") {
-        double rotation_degrees = 0.0;
-        if (parseDouble(value, rotation_degrees)) {
-            current_style.rotation_degrees = rotation_degrees;
-            cue_style.rotation_degrees = rotation_degrees;
-        }
-        return;
-    }
-
-    if (name == "frx") {
-        double rotation_x_degrees = 0.0;
-        if (parseDouble(value, rotation_x_degrees)) {
-            current_style.rotation_x_degrees = rotation_x_degrees;
-            cue_style.rotation_x_degrees = rotation_x_degrees;
-        }
-        return;
-    }
-
-    if (name == "fry") {
-        double rotation_y_degrees = 0.0;
-        if (parseDouble(value, rotation_y_degrees)) {
-            current_style.rotation_y_degrees = rotation_y_degrees;
-            cue_style.rotation_y_degrees = rotation_y_degrees;
-        }
-        return;
-    }
-
-    if (name == "fax") {
-        double shear_x = 0.0;
-        if (parseDouble(value, shear_x)) {
-            current_style.shear_x = shear_x;
-            cue_style.shear_x = shear_x;
-        }
-        return;
-    }
-
-    if (name == "fay") {
-        double shear_y = 0.0;
-        if (parseDouble(value, shear_y)) {
-            current_style.shear_y = shear_y;
-            cue_style.shear_y = shear_y;
-        }
-        return;
-    }
-
-    if (name == "org") {
-        double origin_x = 0.0;
-        double origin_y = 0.0;
-        if (parseOrgTag(value, origin_x, origin_y)) {
-            current_style.has_rotation_origin = true;
-            current_style.rotation_origin_x = origin_x;
-            current_style.rotation_origin_y = origin_y;
-            cue_style.has_rotation_origin = true;
-            cue_style.rotation_origin_x = origin_x;
-            cue_style.rotation_origin_y = origin_y;
-        }
-        return;
-    }
-
-    if (name == "t") {
-        if (!allow_transform_tags) {
-            return;
-        }
-        SubtitleStyleTransition transition{};
-        if (parseTransformTag(value, styles, base_style, current_style, current_animation, transition)) {
-            current_animation.style_transitions.push_back(std::move(transition));
-            cue_animation = current_animation;
-        }
-        return;
-    }
-
-    if (name == "p") {
-        int drawing_scale = 0;
-        if (parseInt(value, drawing_scale) && drawing_scale >= 0) {
-            drawing_mode.scale = drawing_scale;
-        }
-        return;
-    }
-
-    if (name == "clip" || name == "iclip") {
-        double x1 = 0.0;
-        double y1 = 0.0;
-        double x2 = 0.0;
-        double y2 = 0.0;
-        if (parseRectClip(value, x1, y1, x2, y2)) {
-            setClipRect(current_style, name == "iclip", x1, y1, x2, y2);
-            setClipRect(cue_style, name == "iclip", x1, y1, x2, y2);
-            return;
-        }
-
-        int vector_clip_scale = 1;
-        std::string vector_clip_commands;
-        if (parseVectorClipTag(value, vector_clip_scale, vector_clip_commands)) {
-            setVectorClip(current_style, name == "iclip", vector_clip_scale, vector_clip_commands);
-            setVectorClip(cue_style, name == "iclip", vector_clip_scale, vector_clip_commands);
-        }
-        return;
-    }
-
-    if (name == "move") {
-        double x1 = 0.0;
-        double y1 = 0.0;
-        double x2 = 0.0;
-        double y2 = 0.0;
-        bool has_timing = false;
-        double t1_seconds = 0.0;
-        double t2_seconds = 0.0;
-        if (parseMoveTag(value, x1, y1, x2, y2, has_timing, t1_seconds, t2_seconds)) {
-            current_animation.has_move = true;
-            current_animation.move_has_timing = has_timing;
-            current_animation.move_x1 = x1;
-            current_animation.move_y1 = y1;
-            current_animation.move_x2 = x2;
-            current_animation.move_y2 = y2;
-            current_animation.move_t1_seconds = t1_seconds;
-            current_animation.move_t2_seconds = t2_seconds;
-            cue_animation = current_animation;
-            current_style.has_position = false;
-            cue_style.has_position = false;
-        }
-        return;
-    }
-
-    if (name == "fad") {
-        double fade_in_seconds = 0.0;
-        double fade_out_seconds = 0.0;
-        if (parseFadTag(value, fade_in_seconds, fade_out_seconds)) {
-            current_animation.fade_mode = SubtitleFadeMode::Simple;
-            current_animation.fade_in_seconds = fade_in_seconds;
-            current_animation.fade_out_seconds = fade_out_seconds;
-            current_animation.fade_alpha1 = 0;
-            current_animation.fade_alpha2 = 255;
-            current_animation.fade_alpha3 = 0;
-            current_animation.fade_t1_seconds = 0.0;
-            current_animation.fade_t2_seconds = 0.0;
-            current_animation.fade_t3_seconds = 0.0;
-            current_animation.fade_t4_seconds = 0.0;
-            cue_animation = current_animation;
-        }
-        return;
-    }
-
-    if (name == "fade") {
-        uint8_t alpha1 = 255;
-        uint8_t alpha2 = 255;
-        uint8_t alpha3 = 255;
-        double t1_seconds = 0.0;
-        double t2_seconds = 0.0;
-        double t3_seconds = 0.0;
-        double t4_seconds = 0.0;
-        if (parseFadeTag(value, alpha1, alpha2, alpha3, t1_seconds, t2_seconds, t3_seconds, t4_seconds)) {
-            current_animation.fade_mode = SubtitleFadeMode::Complex;
-            current_animation.fade_in_seconds = 0.0;
-            current_animation.fade_out_seconds = 0.0;
-            current_animation.fade_alpha1 = alpha1;
-            current_animation.fade_alpha2 = alpha2;
-            current_animation.fade_alpha3 = alpha3;
-            current_animation.fade_t1_seconds = t1_seconds;
-            current_animation.fade_t2_seconds = t2_seconds;
-            current_animation.fade_t3_seconds = t3_seconds;
-            current_animation.fade_t4_seconds = t4_seconds;
-            cue_animation = current_animation;
-        }
-        return;
-    }
-
-    if (name == "k" || name == "kf" || name == "ko") {
-        int duration_centiseconds = 0;
-        if (parseInt(value, duration_centiseconds) && duration_centiseconds >= 0) {
-            karaoke_state.pending = true;
-            karaoke_state.duration_centiseconds = duration_centiseconds;
-            karaoke_state.mode = (name == "kf") ? SubtitleKaraokeMode::Sweep : SubtitleKaraokeMode::Instant;
-        }
-        return;
-    }
-
-    if (name == "an") {
-        int alignment = 0;
-        if (parseInt(value, alignment) && alignment >= 1 && alignment <= 9) {
-            current_style.alignment = alignment;
-            cue_style.alignment = alignment;
-        }
-        return;
-    }
-
-    if (name == "a") {
-        int alignment = 0;
-        if (parseInt(value, alignment)) {
-            alignment = parseLegacyAlignment(alignment);
-            if (alignment >= 1 && alignment <= 9) {
-                current_style.alignment = alignment;
-                cue_style.alignment = alignment;
-            }
-        }
-        return;
-    }
-
-    if (name == "pos") {
-        const size_t comma = value.find(',');
-        if (comma == std::string::npos) {
-            return;
-        }
-        double x = 0.0;
-        double y = 0.0;
-        if (parseDouble(value.substr(0, comma), x) && parseDouble(value.substr(comma + 1), y)) {
-            current_style.has_position = true;
-            current_style.position_x = x;
-            current_style.position_y = y;
-            cue_style.has_position = true;
-            cue_style.position_x = x;
-            cue_style.position_y = y;
-            current_animation.has_move = false;
-            current_animation.move_has_timing = false;
-            cue_animation = current_animation;
-        }
-    }
+    TagContext ctx{styles,
+                   base_style,
+                   cue_style,
+                   current_style,
+                   cue_animation,
+                   current_animation,
+                   karaoke_state,
+                   drawing_mode,
+                   allow_transform_tags};
+    it->second(ctx, name, value);
 }
 
 void parseOverrideBlock(const std::string& block,
@@ -1470,6 +1365,221 @@ ParsedAssText parseAssText(const std::string& raw_text,
     return result;
 }
 
+using FieldMap = std::unordered_map<std::string, std::string>;
+
+enum class AssSection {
+    None,
+    ScriptInfo,
+    Styles,
+    Events,
+};
+
+struct AssParseState {
+    AssSection section{AssSection::None};
+    int play_res_x{0};
+    int play_res_y{0};
+    SubtitleStyle default_style = makeDefaultAssStyle();
+    std::unordered_map<std::string, SubtitleStyle> styles;
+    std::vector<std::string> style_format;
+    std::vector<std::string> event_format;
+    int next_index{1};
+};
+
+// Runs apply(value) when the field exists; mirrors the per-field "find then parse" pattern.
+template <typename Apply>
+void withField(const FieldMap& fields, const char* name, Apply apply) {
+    if (const auto it = fields.find(name); it != fields.end()) {
+        apply(it->second);
+    }
+}
+
+AssSection sectionFromHeader(const std::string& trimmed) {
+    const std::string section_name = toLowerAscii(trimCopy(trimmed.substr(1, trimmed.size() - 2)));
+    if (section_name == "script info") {
+        return AssSection::ScriptInfo;
+    }
+    if (section_name == "v4+ styles" || section_name == "v4 styles") {
+        return AssSection::Styles;
+    }
+    if (section_name == "events") {
+        return AssSection::Events;
+    }
+    return AssSection::None;
+}
+
+void parseScriptInfoLine(const std::string& trimmed, AssParseState& state) {
+    const size_t colon = trimmed.find(':');
+    if (colon == std::string::npos) {
+        return;
+    }
+    const std::string key = normalizeFieldName(trimmed.substr(0, colon));
+    const std::string value = trimCopy(trimmed.substr(colon + 1));
+    if (key == "playresx") {
+        parseInt(value, state.play_res_x);
+    } else if (key == "playresy") {
+        parseInt(value, state.play_res_y);
+    } else if (key == "wrapstyle") {
+        int wrap_style = 0;
+        if (parseInt(value, wrap_style) && normalizeWrapStyle(wrap_style, wrap_style)) {
+            state.default_style.wrap_style = wrap_style;
+        }
+    }
+}
+
+void readFormatLine(const std::string& trimmed, std::vector<std::string>& format) {
+    format.clear();
+    for (const std::string& field : splitAndTrim(trimmed.substr(7))) {
+        format.push_back(normalizeFieldName(field));
+    }
+}
+
+void applyStyleColorFields(const FieldMap& fields, SubtitleStyle& style) {
+    withField(fields, "primarycolour", [&](const std::string& v) { style.primary_color = parseAssColor(v, style.primary_color); });
+    withField(fields, "secondarycolour", [&](const std::string& v) { style.secondary_color = parseAssColor(v, style.secondary_color); });
+    if (fields.count("outlinecolour") != 0) {
+        withField(fields, "outlinecolour", [&](const std::string& v) { style.outline_color = parseAssColor(v, style.outline_color); });
+    } else {
+        withField(fields, "tertiarycolour", [&](const std::string& v) { style.outline_color = parseAssColor(v, style.outline_color); });
+    }
+    withField(fields, "backcolour", [&](const std::string& v) { style.background_color = parseAssColor(v, style.background_color); });
+}
+
+void applyStyleGeometryFields(const FieldMap& fields, SubtitleStyle& style) {
+    withField(fields, "borderstyle", [&](const std::string& v) { parseInt(v, style.border_style); });
+    withField(fields, "scalex", [&](const std::string& v) {
+        double scale_x_percent = style.scale_x_percent;
+        if (parseDouble(v, scale_x_percent) && scale_x_percent > 0.0) {
+            style.scale_x_percent = scale_x_percent;
+        }
+    });
+    withField(fields, "scaley", [&](const std::string& v) {
+        double scale_y_percent = style.scale_y_percent;
+        if (parseDouble(v, scale_y_percent) && scale_y_percent > 0.0) {
+            style.scale_y_percent = scale_y_percent;
+        }
+    });
+    withField(fields, "spacing", [&](const std::string& v) { parseDouble(v, style.spacing); });
+    withField(fields, "angle", [&](const std::string& v) { parseDouble(v, style.rotation_degrees); });
+    withField(fields, "outline", [&](const std::string& v) {
+        double outline = style.outline;
+        if (parseDouble(v, outline)) {
+            setOutline(style, outline);
+        }
+    });
+    withField(fields, "shadow", [&](const std::string& v) {
+        double shadow = style.shadow;
+        if (parseDouble(v, shadow)) {
+            setShadow(style, shadow);
+        }
+    });
+    withField(fields, "alignment", [&](const std::string& v) { parseInt(v, style.alignment); });
+    withField(fields, "marginl", [&](const std::string& v) { parseInt(v, style.margin_l); });
+    withField(fields, "marginr", [&](const std::string& v) { parseInt(v, style.margin_r); });
+    withField(fields, "marginv", [&](const std::string& v) { parseInt(v, style.margin_v); });
+}
+
+void parseStyleLine(const std::string& trimmed, AssParseState& state) {
+    if (trimmed.rfind("Format:", 0) == 0) {
+        readFormatLine(trimmed, state.style_format);
+        return;
+    }
+    if (trimmed.rfind("Style:", 0) != 0) {
+        return;
+    }
+    if (state.style_format.empty()) {
+        state.style_format = {
+            "name", "fontname", "fontsize", "primarycolour", "secondarycolour",
+            "outlinecolour", "backcolour", "bold", "italic", "underline", "strikeout",
+            "scalex", "scaley", "spacing", "angle", "borderstyle", "outline", "shadow",
+            "alignment", "marginl", "marginr", "marginv", "encoding"
+        };
+    }
+    const FieldMap fields = mapFields(state.style_format, splitWithLimit(trimmed.substr(6), state.style_format.size()));
+    SubtitleStyle style = state.default_style;
+    withField(fields, "name", [&](const std::string& v) { style.style_name = v; });
+    withField(fields, "fontname", [&](const std::string& v) {
+        if (!v.empty()) {
+            style.font_family = v;
+        }
+    });
+    withField(fields, "fontsize", [&](const std::string& v) { parseDouble(v, style.font_size); });
+    applyStyleColorFields(fields, style);
+    withField(fields, "bold", [&](const std::string& v) { parseBoolFlag(v, style.bold); });
+    withField(fields, "italic", [&](const std::string& v) { parseBoolFlag(v, style.italic); });
+    withField(fields, "underline", [&](const std::string& v) { parseBoolFlag(v, style.underline); });
+    withField(fields, "strikeout", [&](const std::string& v) { parseBoolFlag(v, style.strikeout); });
+    applyStyleGeometryFields(fields, style);
+    state.styles[toLowerAscii(style.style_name)] = style;
+    if (toLowerAscii(style.style_name) == "default") {
+        state.default_style = style;
+    }
+}
+
+/// 解析一行 Dialogue；时间码无效、结束早于开始或内容为空时返回 false。
+bool parseDialogueLine(const std::string& trimmed,
+                       AssParseState& state,
+                       const std::string& source_path,
+                       SubtitleItem& item) {
+    if (state.event_format.empty()) {
+        state.event_format = {
+            "layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"
+        };
+    }
+
+    const FieldMap fields = mapFields(state.event_format, splitWithLimit(trimmed.substr(9), state.event_format.size()));
+    item = SubtitleItem{};
+    item.index = state.next_index++;
+    item.play_res_x = state.play_res_x;
+    item.play_res_y = state.play_res_y;
+
+    if (fields.count("layer") != 0) {
+        withField(fields, "layer", [&](const std::string& v) { parseInt(v, item.layer); });
+    } else {
+        withField(fields, "marked", [&](const std::string& v) { parseInt(v, item.layer); });
+    }
+    if (const auto it = fields.find("start"); it == fields.end() || !parseAssTimecode(it->second, item.start_seconds)) {
+        return false;
+    }
+    if (const auto it = fields.find("end"); it == fields.end() || !parseAssTimecode(it->second, item.end_seconds)) {
+        return false;
+    }
+
+    std::string style_name = "Default";
+    withField(fields, "style", [&](const std::string& v) {
+        if (!v.empty()) {
+            style_name = v;
+        }
+    });
+    SubtitleStyle base_style = state.default_style;
+    if (const auto it = state.styles.find(toLowerAscii(style_name)); it != state.styles.end()) {
+        base_style = it->second;
+    }
+    base_style.style_name = style_name;
+    withField(fields, "marginl", [&](const std::string& v) { parseInt(v, base_style.margin_l); });
+    withField(fields, "marginr", [&](const std::string& v) { parseInt(v, base_style.margin_r); });
+    withField(fields, "marginv", [&](const std::string& v) { parseInt(v, base_style.margin_v); });
+
+    const auto text_it = fields.find("text");
+    item.source_path = source_path;
+    item.raw_text = (text_it != fields.end()) ? text_it->second : std::string{};
+    ParsedAssText parsed = parseAssText(item.raw_text, state.styles, base_style);
+    item.text = std::move(parsed.visible_text);
+    item.style = std::move(parsed.cue_style);
+    item.animation = std::move(parsed.cue_animation);
+    item.is_vector_drawing = parsed.has_vector_drawing && parsed.visible_text.empty();
+    item.drawing_scale = std::max(1, parsed.drawing_scale);
+    item.drawing_commands = std::move(parsed.drawing_commands);
+    item.runs = std::move(parsed.runs);
+
+    if (item.style.style_name.empty()) {
+        item.style.style_name = style_name;
+    }
+    if (item.end_seconds < item.start_seconds) {
+        return false;
+    }
+    return !item.text.empty() || item.is_vector_drawing;
+}
+
 }  // namespace
 
 bool AssParser::parseFile(const std::string& file_path) {
@@ -1489,24 +1599,9 @@ bool AssParser::parseText(const std::string& content, const std::string& source_
 bool AssParser::parseStream(std::istream& input, const std::string& source_path) {
     items_.clear();
 
-    enum class Section {
-        None,
-        ScriptInfo,
-        Styles,
-        Events,
-    };
-
-    Section section = Section::None;
-    int play_res_x = 0;
-    int play_res_y = 0;
-    SubtitleStyle default_style = makeDefaultAssStyle();
-    std::unordered_map<std::string, SubtitleStyle> styles;
-    std::vector<std::string> style_format;
-    std::vector<std::string> event_format;
-
+    AssParseState state;
     std::string line;
     bool first_line = true;
-    int next_index = 1;
     while (std::getline(input, line)) {
         if (first_line && line.size() >= 3 &&
             static_cast<unsigned char>(line[0]) == 0xEF &&
@@ -1522,227 +1617,27 @@ bool AssParser::parseStream(std::istream& input, const std::string& source_path)
         }
 
         if (trimmed.front() == '[' && trimmed.back() == ']') {
-            const std::string section_name = toLowerAscii(trimCopy(trimmed.substr(1, trimmed.size() - 2)));
-            if (section_name == "script info") {
-                section = Section::ScriptInfo;
-            } else if (section_name == "v4+ styles" || section_name == "v4 styles") {
-                section = Section::Styles;
-            } else if (section_name == "events") {
-                section = Section::Events;
-            } else {
-                section = Section::None;
-            }
+            state.section = sectionFromHeader(trimmed);
             continue;
         }
 
-        if (section == Section::ScriptInfo) {
-            const size_t colon = trimmed.find(':');
-            if (colon == std::string::npos) {
-                continue;
-            }
-            const std::string key = normalizeFieldName(trimmed.substr(0, colon));
-            const std::string value = trimCopy(trimmed.substr(colon + 1));
-            if (key == "playresx") {
-                parseInt(value, play_res_x);
-            } else if (key == "playresy") {
-                parseInt(value, play_res_y);
-            } else if (key == "wrapstyle") {
-                int wrap_style = 0;
-                if (parseInt(value, wrap_style) && normalizeWrapStyle(wrap_style, wrap_style)) {
-                    default_style.wrap_style = wrap_style;
-                }
-            }
-            continue;
-        }
-
-        if (section == Section::Styles) {
+        if (state.section == AssSection::ScriptInfo) {
+            parseScriptInfoLine(trimmed, state);
+        } else if (state.section == AssSection::Styles) {
+            parseStyleLine(trimmed, state);
+        } else if (state.section == AssSection::Events) {
             if (trimmed.rfind("Format:", 0) == 0) {
-                style_format.clear();
-                for (const std::string& field : splitAndTrim(trimmed.substr(7))) {
-                    style_format.push_back(normalizeFieldName(field));
-                }
+                readFormatLine(trimmed, state.event_format);
                 continue;
             }
-            if (trimmed.rfind("Style:", 0) != 0) {
+            if (trimmed.rfind("Dialogue:", 0) != 0) {
                 continue;
             }
-            if (style_format.empty()) {
-                style_format = {
-                    "name", "fontname", "fontsize", "primarycolour", "secondarycolour",
-                    "outlinecolour", "backcolour", "bold", "italic", "underline", "strikeout",
-                    "scalex", "scaley", "spacing", "angle", "borderstyle", "outline", "shadow",
-                    "alignment", "marginl", "marginr", "marginv", "encoding"
-                };
+            SubtitleItem item;
+            if (parseDialogueLine(trimmed, state, source_path, item)) {
+                items_.push_back(std::move(item));
             }
-            const auto field_values = mapFields(style_format, splitWithLimit(trimmed.substr(6), style_format.size()));
-            SubtitleStyle style = default_style;
-            if (const auto it = field_values.find("name"); it != field_values.end()) {
-                style.style_name = it->second;
-            }
-            if (const auto it = field_values.find("fontname"); it != field_values.end() && !it->second.empty()) {
-                style.font_family = it->second;
-            }
-            if (const auto it = field_values.find("fontsize"); it != field_values.end()) {
-                parseDouble(it->second, style.font_size);
-            }
-            if (const auto it = field_values.find("primarycolour"); it != field_values.end()) {
-                style.primary_color = parseAssColor(it->second, style.primary_color);
-            }
-            if (const auto it = field_values.find("secondarycolour"); it != field_values.end()) {
-                style.secondary_color = parseAssColor(it->second, style.secondary_color);
-            }
-            if (const auto it = field_values.find("outlinecolour"); it != field_values.end()) {
-                style.outline_color = parseAssColor(it->second, style.outline_color);
-            } else if (const auto fallback_it = field_values.find("tertiarycolour"); fallback_it != field_values.end()) {
-                style.outline_color = parseAssColor(fallback_it->second, style.outline_color);
-            }
-            if (const auto it = field_values.find("backcolour"); it != field_values.end()) {
-                style.background_color = parseAssColor(it->second, style.background_color);
-            }
-            if (const auto it = field_values.find("bold"); it != field_values.end()) {
-                parseBoolFlag(it->second, style.bold);
-            }
-            if (const auto it = field_values.find("italic"); it != field_values.end()) {
-                parseBoolFlag(it->second, style.italic);
-            }
-            if (const auto it = field_values.find("underline"); it != field_values.end()) {
-                parseBoolFlag(it->second, style.underline);
-            }
-            if (const auto it = field_values.find("strikeout"); it != field_values.end()) {
-                parseBoolFlag(it->second, style.strikeout);
-            }
-            if (const auto it = field_values.find("borderstyle"); it != field_values.end()) {
-                parseInt(it->second, style.border_style);
-            }
-            if (const auto it = field_values.find("scalex"); it != field_values.end()) {
-                double scale_x_percent = style.scale_x_percent;
-                if (parseDouble(it->second, scale_x_percent) && scale_x_percent > 0.0) {
-                    style.scale_x_percent = scale_x_percent;
-                }
-            }
-            if (const auto it = field_values.find("scaley"); it != field_values.end()) {
-                double scale_y_percent = style.scale_y_percent;
-                if (parseDouble(it->second, scale_y_percent) && scale_y_percent > 0.0) {
-                    style.scale_y_percent = scale_y_percent;
-                }
-            }
-            if (const auto it = field_values.find("spacing"); it != field_values.end()) {
-                parseDouble(it->second, style.spacing);
-            }
-            if (const auto it = field_values.find("angle"); it != field_values.end()) {
-                parseDouble(it->second, style.rotation_degrees);
-            }
-            if (const auto it = field_values.find("outline"); it != field_values.end()) {
-                double outline = style.outline;
-                if (parseDouble(it->second, outline)) {
-                    setOutline(style, outline);
-                }
-            }
-            if (const auto it = field_values.find("shadow"); it != field_values.end()) {
-                double shadow = style.shadow;
-                if (parseDouble(it->second, shadow)) {
-                    setShadow(style, shadow);
-                }
-            }
-            if (const auto it = field_values.find("alignment"); it != field_values.end()) {
-                parseInt(it->second, style.alignment);
-            }
-            if (const auto it = field_values.find("marginl"); it != field_values.end()) {
-                parseInt(it->second, style.margin_l);
-            }
-            if (const auto it = field_values.find("marginr"); it != field_values.end()) {
-                parseInt(it->second, style.margin_r);
-            }
-            if (const auto it = field_values.find("marginv"); it != field_values.end()) {
-                parseInt(it->second, style.margin_v);
-            }
-            styles[toLowerAscii(style.style_name)] = style;
-            if (toLowerAscii(style.style_name) == "default") {
-                default_style = style;
-            }
-            continue;
         }
-
-        if (section != Section::Events) {
-            continue;
-        }
-
-        if (trimmed.rfind("Format:", 0) == 0) {
-            event_format.clear();
-            for (const std::string& field : splitAndTrim(trimmed.substr(7))) {
-                event_format.push_back(normalizeFieldName(field));
-            }
-            continue;
-        }
-        if (trimmed.rfind("Dialogue:", 0) != 0) {
-            continue;
-        }
-        if (event_format.empty()) {
-            event_format = {
-                "layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"
-            };
-        }
-
-        const auto field_values = mapFields(event_format, splitWithLimit(trimmed.substr(9), event_format.size()));
-        SubtitleItem item{};
-        item.index = next_index++;
-        item.play_res_x = play_res_x;
-        item.play_res_y = play_res_y;
-
-        if (const auto it = field_values.find("layer"); it != field_values.end()) {
-            parseInt(it->second, item.layer);
-        } else if (const auto fallback_it = field_values.find("marked"); fallback_it != field_values.end()) {
-            parseInt(fallback_it->second, item.layer);
-        }
-        if (const auto it = field_values.find("start"); it == field_values.end() || !parseAssTimecode(it->second, item.start_seconds)) {
-            continue;
-        }
-        if (const auto it = field_values.find("end"); it == field_values.end() || !parseAssTimecode(it->second, item.end_seconds)) {
-            continue;
-        }
-
-        std::string style_name = "Default";
-        if (const auto it = field_values.find("style"); it != field_values.end() && !it->second.empty()) {
-            style_name = it->second;
-        }
-        SubtitleStyle base_style = default_style;
-        if (const auto it = styles.find(toLowerAscii(style_name)); it != styles.end()) {
-            base_style = it->second;
-        }
-        base_style.style_name = style_name;
-
-        if (const auto it = field_values.find("marginl"); it != field_values.end()) {
-            parseInt(it->second, base_style.margin_l);
-        }
-        if (const auto it = field_values.find("marginr"); it != field_values.end()) {
-            parseInt(it->second, base_style.margin_r);
-        }
-        if (const auto it = field_values.find("marginv"); it != field_values.end()) {
-            parseInt(it->second, base_style.margin_v);
-        }
-
-        const auto text_it = field_values.find("text");
-        item.source_path = source_path;
-        item.raw_text = (text_it != field_values.end()) ? text_it->second : std::string{};
-        ParsedAssText parsed = parseAssText(item.raw_text, styles, base_style);
-        item.text = std::move(parsed.visible_text);
-        item.style = std::move(parsed.cue_style);
-        item.animation = std::move(parsed.cue_animation);
-        item.is_vector_drawing = parsed.has_vector_drawing && parsed.visible_text.empty();
-        item.drawing_scale = std::max(1, parsed.drawing_scale);
-        item.drawing_commands = std::move(parsed.drawing_commands);
-        item.runs = std::move(parsed.runs);
-
-        if (item.style.style_name.empty()) {
-            item.style.style_name = style_name;
-        }
-        if (item.end_seconds < item.start_seconds) {
-            continue;
-        }
-        if (item.text.empty() && !item.is_vector_drawing) {
-            continue;
-        }
-        items_.push_back(std::move(item));
     }
 
     std::sort(items_.begin(), items_.end(), [](const SubtitleItem& lhs, const SubtitleItem& rhs) {

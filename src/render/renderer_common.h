@@ -24,20 +24,13 @@ extern "C" {
 }
 
 #include "subtitle/subtitle_parser.h"
+#include "platform/ascii_text.h"
 
 namespace vp::render::detail {
 
 constexpr int kMinWindowWidth = 320;
 
 constexpr int kMinWindowHeight = 180;
-
-constexpr float kVolumeStep = 0.05f;
-
-constexpr double kSeekStepSeconds = 5.0;
-
-constexpr double kSeekStepSecondsCtrl = 30.0;
-
-constexpr double kSpeedStep = 0.1;
 
 constexpr int kBarHeight = 8;
 
@@ -179,12 +172,7 @@ inline bool useBt2020GamutMapping(AVColorSpace space, AVColorPrimaries primaries
            primaries == AVCOL_PRI_BT2020;
 }
 
-inline std::string toLowerAscii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
+using platform::toLowerAscii;
 
 inline bool stringStartsWith(const std::string& text, const char* prefix) {
     if (!prefix || prefix[0] == '\0') {

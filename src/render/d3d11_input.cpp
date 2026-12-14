@@ -16,34 +16,10 @@ void D3D11VideoRenderer::Impl::resetRequests() {
     fullscreen_.store(false);
     last_fullscreen_toggle_ms_.store(0);
     minimized_.store(false);
-    toggle_pause_requested_ = false;
-    seek_requested_ = false;
-    seek_ratio_ = 0.0;
-    seek_delta_requested_ = false;
-    seek_delta_seconds_ = 0.0;
-    volume_change_requested_ = false;
-    requested_volume_ = 1.0f;
-    speed_change_requested_ = false;
-    speed_delta_ = 0.0;
-    speed_reset_requested_ = false;
-    subtitle_toggle_requested_ = false;
-    ab_repeat_start_requested_ = false;
-    ab_repeat_end_requested_ = false;
-    ab_repeat_clear_requested_ = false;
-    screenshot_requested_ = false;
-    step_frame_backward_requested_ = false;
-    step_frame_forward_requested_ = false;
-    subtitle_delay_change_requested_ = false;
-    subtitle_delay_delta_seconds_ = 0.0;
-    audio_delay_change_requested_ = false;
-    audio_delay_delta_seconds_ = 0.0;
-    next_chapter_requested_ = false;
-    previous_chapter_requested_ = false;
-    next_item_requested_ = false;
-    previous_item_requested_ = false;
-    open_file_requested_ = false;
-    open_file_path_.clear();
-    last_nonzero_volume_ = 1.0f;
+    commands_.clear();
+    key_mapper_.resetVolumeMemory();
+    std::lock_guard<std::mutex> request_lock(request_mutex_);
+    drag_volume_ = 1.0f;
     dragging_seek_ = false;
     dragging_volume_ = false;
     seek_preview_active_ = false;
@@ -124,94 +100,16 @@ void D3D11VideoRenderer::Impl::handleEvents() {
         case SDL_QUIT:
             should_quit_.store(true);
             break;
-        case SDL_KEYDOWN: {
-            const SDL_Keycode key_code = event.key.keysym.sym;
-            if (key_code == SDLK_ESCAPE) {
-                if (fullscreen_.load()) {
-                    toggleFullscreen();
-                } else {
-                    should_quit_.store(true);
-                }
-                break;
-            }
-            if (key_code == SDLK_RETURN || key_code == SDLK_KP_ENTER) {
-                toggleFullscreen();
-                break;
-            }
-            if (key_code == SDLK_f || event.key.keysym.scancode == SDL_SCANCODE_F) {
-                toggleFullscreen();
-                break;
-            }
-            std::optional<input::PlayerAction> action = hotkey_manager_.actionForKey(key_code);
-            if (!action && key_code == SDLK_EQUALS) action = input::PlayerAction::VolumeUp;
-            if (!action && key_code == SDLK_MINUS) action = input::PlayerAction::VolumeDown;
-            if (!action) break;
-            std::lock_guard<std::mutex> request_lock(request_mutex_);
-            switch (*action) {
-            case input::PlayerAction::PlayPause: toggle_pause_requested_ = true; break;
-            case input::PlayerAction::SeekBackward:
-            case input::PlayerAction::SeekForward: seek_delta_seconds_ += ((*action == input::PlayerAction::SeekForward) ? 1.0 : -1.0) * (((event.key.keysym.mod & KMOD_CTRL) != 0) ? kSeekStepSecondsCtrl : kSeekStepSeconds); seek_delta_requested_ = true; break;
-            case input::PlayerAction::VolumeUp:
-            case input::PlayerAction::VolumeDown: requested_volume_ = clampVolume(overlay_volume_.load() + ((*action == input::PlayerAction::VolumeUp) ? kVolumeStep : -kVolumeStep)); volume_change_requested_ = true; overlay_volume_.store(requested_volume_); needs_redraw = true; break;
-            case input::PlayerAction::ToggleMute: requested_volume_ = overlay_volume_.load() > 0.0001f ? 0.0f : std::max(0.5f, last_nonzero_volume_); volume_change_requested_ = true; overlay_volume_.store(requested_volume_); needs_redraw = true; break;
-            case input::PlayerAction::SpeedDown:
-            case input::PlayerAction::SpeedUp: speed_delta_ += (*action == input::PlayerAction::SpeedUp) ? kSpeedStep : -kSpeedStep; speed_change_requested_ = true; break;
-            case input::PlayerAction::SpeedReset: speed_reset_requested_ = true; break;
-            case input::PlayerAction::ToggleSubtitle: subtitle_toggle_requested_ = true; break;
-            case input::PlayerAction::SetABRepeatStart: ab_repeat_start_requested_ = true; break;
-            case input::PlayerAction::SetABRepeatEnd: ab_repeat_end_requested_ = true; break;
-            case input::PlayerAction::ClearABRepeat: ab_repeat_clear_requested_ = true; break;
-            case input::PlayerAction::TakeScreenshot: screenshot_requested_ = true; break;
-            case input::PlayerAction::StepFrameBackward: step_frame_backward_requested_ = true; break;
-            case input::PlayerAction::StepFrameForward: step_frame_forward_requested_ = true; break;
-            case input::PlayerAction::SubtitleDelayDown:
-            case input::PlayerAction::SubtitleDelayUp: if ((event.key.keysym.mod & KMOD_CTRL) != 0) { audio_delay_delta_seconds_ += (*action == input::PlayerAction::SubtitleDelayUp) ? 0.1 : -0.1; audio_delay_change_requested_ = true; } else { subtitle_delay_delta_seconds_ += (*action == input::PlayerAction::SubtitleDelayUp) ? 0.1 : -0.1; subtitle_delay_change_requested_ = true; } break;
-            case input::PlayerAction::PreviousChapter: previous_chapter_requested_ = true; break;
-            case input::PlayerAction::NextChapter: next_chapter_requested_ = true; break;
-            case input::PlayerAction::PreviousItem: previous_item_requested_ = true; break;
-            case input::PlayerAction::NextItem: next_item_requested_ = true; break;
-            case input::PlayerAction::ToggleFullscreen: toggleFullscreen(); break;
-            case input::PlayerAction::Quit: should_quit_.store(true); break;
-            case input::PlayerAction::SeekTo10Percent: case input::PlayerAction::SeekTo20Percent: case input::PlayerAction::SeekTo30Percent: case input::PlayerAction::SeekTo40Percent: case input::PlayerAction::SeekTo50Percent: case input::PlayerAction::SeekTo60Percent: case input::PlayerAction::SeekTo70Percent: case input::PlayerAction::SeekTo80Percent: case input::PlayerAction::SeekTo90Percent: {
-                const int ordinal = static_cast<int>(*action) - static_cast<int>(input::PlayerAction::SeekTo10Percent) + 1;
-                seek_ratio_ = ordinal / 10.0; seek_requested_ = true; seek_preview_active_ = false; break; }
-            }
+        case SDL_KEYDOWN:
+            needs_redraw = handleKeyDown(event.key) || needs_redraw;
             break;
-        }
         case SDL_SYSWMEVENT:
-#if defined(_WIN32)
-            if (event.syswm.msg && event.syswm.msg->subsystem == SDL_SYSWM_WINDOWS) {
-                constexpr unsigned int kWmKeyDown = 0x0100;
-                constexpr unsigned int kWmSysKeyDown = 0x0104;
-                const unsigned int message = event.syswm.msg->msg.win.msg;
-                const uintptr_t key = static_cast<uintptr_t>(event.syswm.msg->msg.win.wParam);
-                if ((message == kWmKeyDown || message == kWmSysKeyDown) &&
-                    key == static_cast<uintptr_t>('F')) {
-                    toggleFullscreen();
-                }
+            if (input::isWin32FullscreenKey(event)) {
+                toggleFullscreen();
             }
-#endif
             break;
         case SDL_WINDOWEVENT:
-            if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
-                SDL_StopTextInput();
-            }
-            if (event.window.event == SDL_WINDOWEVENT_MINIMIZED || event.window.event == SDL_WINDOWEVENT_HIDDEN) {
-                minimized_.store(true);
-            } else if (event.window.event == SDL_WINDOWEVENT_MOVED ||
-                       event.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED ||
-                       event.window.event == SDL_WINDOWEVENT_RESTORED ||
-                       event.window.event == SDL_WINDOWEVENT_SHOWN ||
-                       event.window.event == SDL_WINDOWEVENT_MAXIMIZED ||
-                       event.window.event == SDL_WINDOWEVENT_RESIZED ||
-                       event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
-                minimized_.store(false);
-                updateWindowSizeFromSdl(window_, width_, height_);
-                std::lock_guard<std::mutex> render_lock(render_mutex_);
-                markHdrOutputDirty();
-                resizeSwapChainLocked(width_.load(), height_.load(), current_swapchain_format_);
-                needs_redraw = true;
-            }
+            needs_redraw = handleWindowEvent(event.window) || needs_redraw;
             break;
         case SDL_DISPLAYEVENT:
             {
@@ -221,34 +119,12 @@ void D3D11VideoRenderer::Impl::handleEvents() {
             }
             break;
         case SDL_DROPFILE:
-            {
-                std::lock_guard<std::mutex> request_lock(request_mutex_);
-                open_file_path_ = event.drop.file ? event.drop.file : "";
-                open_file_requested_ = !open_file_path_.empty();
-                if (event.drop.file) {
-                    SDL_free(event.drop.file);
-                }
-            }
+            input::pushDroppedFile(commands_, event.drop.file);
             break;
         case SDL_MOUSEBUTTONDOWN:
-            if (event.button.button == SDL_BUTTON_LEFT) {
-                const ControlLayout layout = computeControlLayout(width_.load(), height_.load());
-                if (pointInRect(event.button.x, event.button.y, layout.progress_track)) {
-                    dragging_seek_ = true; seek_preview_active_ = true; seek_preview_ratio_ = clampRatio(static_cast<double>(event.button.x - layout.progress_track.x) / static_cast<double>(layout.progress_track.w)); needs_redraw = true;
-                } else if (pointInRect(event.button.x, event.button.y, layout.volume_track)) {
-                    dragging_volume_ = true; requested_volume_ = static_cast<float>(clampRatio(static_cast<double>(event.button.x - layout.volume_track.x) / static_cast<double>(layout.volume_track.w))); volume_change_requested_ = true; overlay_volume_.store(requested_volume_); needs_redraw = true;
-                }
-            }
-            break;
         case SDL_MOUSEMOTION:
-            if (dragging_seek_) { const ControlLayout layout = computeControlLayout(width_.load(), height_.load()); seek_preview_ratio_ = clampRatio(static_cast<double>(event.motion.x - layout.progress_track.x) / static_cast<double>(layout.progress_track.w)); needs_redraw = true; }
-            if (dragging_volume_) { const ControlLayout layout = computeControlLayout(width_.load(), height_.load()); requested_volume_ = static_cast<float>(clampRatio(static_cast<double>(event.motion.x - layout.volume_track.x) / static_cast<double>(layout.volume_track.w))); volume_change_requested_ = true; overlay_volume_.store(requested_volume_); needs_redraw = true; }
-            break;
         case SDL_MOUSEBUTTONUP:
-            if (event.button.button == SDL_BUTTON_LEFT) {
-                if (dragging_seek_) { seek_ratio_ = seek_preview_ratio_; seek_requested_ = true; seek_preview_active_ = false; dragging_seek_ = false; needs_redraw = true; }
-                if (dragging_volume_) { dragging_volume_ = false; needs_redraw = true; }
-            }
+            needs_redraw = handleMouseEvent(event) || needs_redraw;
             break;
         default:
             break;
@@ -259,40 +135,145 @@ void D3D11VideoRenderer::Impl::handleEvents() {
     }
 }
 
-#define VP_CONSUME_FLAG(flag) std::lock_guard<std::mutex> request_lock(request_mutex_); if (!(flag)) return false; (flag) = false; return true;
-
-bool D3D11VideoRenderer::Impl::consumeTogglePauseRequest() { VP_CONSUME_FLAG(toggle_pause_requested_); }
-bool D3D11VideoRenderer::Impl::consumeSeekRequest(double& normalized_position) { std::lock_guard<std::mutex> request_lock(request_mutex_); if (!seek_requested_) return false; normalized_position = seek_ratio_; seek_requested_ = false; return true; }
-bool D3D11VideoRenderer::Impl::consumeSeekDeltaRequest(double& delta_seconds) { std::lock_guard<std::mutex> request_lock(request_mutex_); if (!seek_delta_requested_) return false; delta_seconds = seek_delta_seconds_; seek_delta_seconds_ = 0.0; seek_delta_requested_ = false; return true; }
-bool D3D11VideoRenderer::Impl::consumeVolumeChangeRequest(float& volume) { std::lock_guard<std::mutex> request_lock(request_mutex_); if (!volume_change_requested_) return false; volume = requested_volume_; volume_change_requested_ = false; if (volume > 0.0001f) last_nonzero_volume_ = volume; return true; }
-bool D3D11VideoRenderer::Impl::consumeSpeedChangeRequest(double& speed_delta) { std::lock_guard<std::mutex> request_lock(request_mutex_); if (!speed_change_requested_) return false; speed_delta = speed_delta_; speed_delta_ = 0.0; speed_change_requested_ = false; return true; }
-bool D3D11VideoRenderer::Impl::consumeResetSpeedRequest() { VP_CONSUME_FLAG(speed_reset_requested_); }
-bool D3D11VideoRenderer::Impl::consumeToggleSubtitleRequest() { VP_CONSUME_FLAG(subtitle_toggle_requested_); }
-bool D3D11VideoRenderer::Impl::consumeSetABRepeatStartRequest() { VP_CONSUME_FLAG(ab_repeat_start_requested_); }
-bool D3D11VideoRenderer::Impl::consumeSetABRepeatEndRequest() { VP_CONSUME_FLAG(ab_repeat_end_requested_); }
-bool D3D11VideoRenderer::Impl::consumeClearABRepeatRequest() { VP_CONSUME_FLAG(ab_repeat_clear_requested_); }
-bool D3D11VideoRenderer::Impl::consumeScreenshotRequest() { VP_CONSUME_FLAG(screenshot_requested_); }
-bool D3D11VideoRenderer::Impl::consumeStepFrameBackwardRequest() { VP_CONSUME_FLAG(step_frame_backward_requested_); }
-bool D3D11VideoRenderer::Impl::consumeStepFrameForwardRequest() { VP_CONSUME_FLAG(step_frame_forward_requested_); }
-bool D3D11VideoRenderer::Impl::consumePreviousSubtitleTrackRequest() { return false; }
-bool D3D11VideoRenderer::Impl::consumeNextSubtitleTrackRequest() { return false; }
-bool D3D11VideoRenderer::Impl::consumeSubtitleDelayChangeRequest(double& delta_seconds) { std::lock_guard<std::mutex> request_lock(request_mutex_); if (!subtitle_delay_change_requested_) return false; delta_seconds = subtitle_delay_delta_seconds_; subtitle_delay_delta_seconds_ = 0.0; subtitle_delay_change_requested_ = false; return true; }
-bool D3D11VideoRenderer::Impl::consumeAudioDelayChangeRequest(double& delta_seconds) { std::lock_guard<std::mutex> request_lock(request_mutex_); if (!audio_delay_change_requested_) return false; delta_seconds = audio_delay_delta_seconds_; audio_delay_delta_seconds_ = 0.0; audio_delay_change_requested_ = false; return true; }
-bool D3D11VideoRenderer::Impl::consumeNextChapterRequest() { VP_CONSUME_FLAG(next_chapter_requested_); }
-bool D3D11VideoRenderer::Impl::consumePreviousChapterRequest() { VP_CONSUME_FLAG(previous_chapter_requested_); }
-bool D3D11VideoRenderer::Impl::consumeNextItemRequest() { VP_CONSUME_FLAG(next_item_requested_); }
-bool D3D11VideoRenderer::Impl::consumePreviousItemRequest() { VP_CONSUME_FLAG(previous_item_requested_); }
-bool D3D11VideoRenderer::Impl::consumeOpenFileRequest(std::string& path) {
-    std::lock_guard<std::mutex> request_lock(request_mutex_);
-    if (!open_file_requested_) return false;
-    path = open_file_path_;
-    open_file_path_.clear();
-    open_file_requested_ = false;
-    return !path.empty();
+/// 窗口尺寸、显示器或可见性变化时重建交换链；返回是否需要重绘。
+bool D3D11VideoRenderer::Impl::handleWindowEvent(const SDL_WindowEvent& window_event) {
+    const Uint8 type = window_event.event;
+    if (type == SDL_WINDOWEVENT_FOCUS_GAINED) {
+        SDL_StopTextInput();
+    }
+    if (type == SDL_WINDOWEVENT_MINIMIZED || type == SDL_WINDOWEVENT_HIDDEN) {
+        minimized_.store(true);
+        return false;
+    }
+    if (type != SDL_WINDOWEVENT_MOVED && type != SDL_WINDOWEVENT_DISPLAY_CHANGED &&
+        type != SDL_WINDOWEVENT_RESTORED && type != SDL_WINDOWEVENT_SHOWN &&
+        type != SDL_WINDOWEVENT_MAXIMIZED && type != SDL_WINDOWEVENT_RESIZED &&
+        type != SDL_WINDOWEVENT_SIZE_CHANGED) {
+        return false;
+    }
+    minimized_.store(false);
+    updateWindowSizeFromSdl(window_, width_, height_);
+    std::lock_guard<std::mutex> render_lock(render_mutex_);
+    markHdrOutputDirty();
+    resizeSwapChainLocked(width_.load(), height_.load(), current_swapchain_format_);
+    return true;
 }
-#undef VP_CONSUME_FLAG
 
-void D3D11VideoRenderer::Impl::setOverlayState(double position, double duration, float volume, bool paused) { overlay_position_.store(std::max(0.0, position)); overlay_duration_.store(std::max(0.0, duration)); overlay_volume_.store(clampVolume(volume)); overlay_paused_.store(paused); if (paused) redrawIfPaused(); }
+/// 控制条鼠标拖动：进度条只预览、松开才提交 seek；音量条拖动即时生效。返回是否需要重绘。
+bool D3D11VideoRenderer::Impl::handleMouseEvent(const SDL_Event& event) {
+    if (event.type == SDL_MOUSEMOTION) {
+        if (!dragging_seek_ && !dragging_volume_) {
+            return false;
+        }
+        const ControlLayout layout = computeControlLayout(width_.load(), height_.load());
+        if (dragging_seek_) {
+            updateSeekPreviewFromMouse(event.motion.x, layout);
+        }
+        if (dragging_volume_) {
+            updateVolumeFromMouse(event.motion.x, layout);
+        }
+        return true;
+    }
+    if (event.button.button != SDL_BUTTON_LEFT) {
+        return false;
+    }
+    if (event.type == SDL_MOUSEBUTTONDOWN) {
+        const ControlLayout layout = computeControlLayout(width_.load(), height_.load());
+        if (pointInRect(event.button.x, event.button.y, layout.progress_track)) {
+            dragging_seek_ = true;
+            updateSeekPreviewFromMouse(event.button.x, layout);
+            return true;
+        }
+        if (pointInRect(event.button.x, event.button.y, layout.volume_track)) {
+            dragging_volume_ = true;
+            updateVolumeFromMouse(event.button.x, layout);
+            return true;
+        }
+        return false;
+    }
+    bool needs_redraw = false;
+    if (dragging_seek_) {
+        commitSeekPreview();
+        needs_redraw = true;
+    }
+    if (dragging_volume_) {
+        dragging_volume_ = false;
+        needs_redraw = true;
+    }
+    return needs_redraw;
+}
+
+void D3D11VideoRenderer::Impl::updateSeekPreviewFromMouse(int mouse_x, const ControlLayout& layout) {
+    const double ratio = clampRatio(static_cast<double>(mouse_x - layout.progress_track.x) /
+                                    static_cast<double>(std::max(1, layout.progress_track.w)));
+    std::lock_guard<std::mutex> request_lock(request_mutex_);
+    seek_preview_active_ = true;
+    seek_preview_ratio_ = ratio;
+}
+
+void D3D11VideoRenderer::Impl::updateVolumeFromMouse(int mouse_x, const ControlLayout& layout) {
+    const float volume = static_cast<float>(clampRatio(static_cast<double>(mouse_x - layout.volume_track.x) /
+                                                       static_cast<double>(std::max(1, layout.volume_track.w))));
+    {
+        std::lock_guard<std::mutex> request_lock(request_mutex_);
+        drag_volume_ = volume;
+    }
+    overlay_volume_.store(volume);
+    input::PlaybackCommand command;
+    command.type = input::PlaybackCommandType::SetVolume;
+    command.value = volume;
+    commands_.push(command);
+}
+
+void D3D11VideoRenderer::Impl::commitSeekPreview() {
+    input::PlaybackCommand command;
+    command.type = input::PlaybackCommandType::SeekToRatio;
+    {
+        std::lock_guard<std::mutex> request_lock(request_mutex_);
+        command.value = seek_preview_ratio_;
+        seek_preview_active_ = false;
+    }
+    dragging_seek_ = false;
+    commands_.push(command);
+}
+
+/// 按键交给共享映射器翻译；窗口动作在本地执行，播放动作写入命令队列。返回是否需要重绘。
+bool D3D11VideoRenderer::Impl::handleKeyDown(const SDL_KeyboardEvent& key_event) {
+    input::KeyPress key;
+    key.key_code = static_cast<int>(key_event.keysym.sym);
+    key.scancode = static_cast<int>(key_event.keysym.scancode);
+    key.ctrl = (key_event.keysym.mod & KMOD_CTRL) != 0;
+    const input::KeyPressResult result = key_mapper_.handleKeyPress(key, fullscreen_.load(), overlay_volume_.load());
+    if (result.window_effect == input::KeyWindowEffect::ToggleFullscreen) {
+        toggleFullscreen();
+    } else if (result.window_effect == input::KeyWindowEffect::Quit) {
+        should_quit_.store(true);
+    }
+    if (!result.command) {
+        return false;
+    }
+    bool needs_redraw = false;
+    if (result.command->type == input::PlaybackCommandType::SetVolume) {
+        overlay_volume_.store(static_cast<float>(result.command->value));
+        needs_redraw = true;
+    } else if (result.command->type == input::PlaybackCommandType::SeekToRatio) {
+        std::lock_guard<std::mutex> request_lock(request_mutex_);
+        seek_preview_active_ = false;
+    }
+    commands_.push(*result.command);
+    return needs_redraw;
+}
+
+bool D3D11VideoRenderer::Impl::pollCommand(input::PlaybackCommand& command) { return commands_.tryPop(command); }
+
+void D3D11VideoRenderer::Impl::setOverlayState(double position, double duration, float volume, bool paused) {
+    overlay_position_.store(std::max(0.0, position));
+    overlay_duration_.store(std::max(0.0, duration));
+    overlay_volume_.store(clampVolume(volume));
+    key_mapper_.noteVolume(clampVolume(volume));
+    overlay_paused_.store(paused);
+    if (paused) redrawIfPaused();
+}
 void D3D11VideoRenderer::Impl::setSubtitleClock(double subtitle_time_seconds) {
     const double previous = subtitle_clock_seconds_.exchange(std::max(0.0, subtitle_time_seconds));
     if (overlay_paused_.load() &&
@@ -327,7 +308,7 @@ void D3D11VideoRenderer::Impl::setSubtitleItems(const std::vector<subtitle::Subt
         redrawIfPaused();
     }
 }
-void D3D11VideoRenderer::Impl::setHotkeyManager(const input::HotkeyManager& hotkey_manager) { std::lock_guard<std::mutex> request_lock(request_mutex_); hotkey_manager_ = hotkey_manager; }
+void D3D11VideoRenderer::Impl::setHotkeyManager(const input::HotkeyManager& hotkey_manager) { key_mapper_.setHotkeyManager(hotkey_manager); }
 RendererDiagnostics D3D11VideoRenderer::Impl::getDiagnostics() const {
     std::lock_guard<std::mutex> render_lock(render_mutex_);
     RendererDiagnostics diagnostics;

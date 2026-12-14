@@ -13,7 +13,7 @@ SDL 窗口、纹理、事件和简易控制栏实现。当前由 `SdlVideoRender
 | `init(width, height, title)` / `close()` | 创建或销毁 SDL 窗口和渲染器 |
 | `renderFrame(data, width, height)` / `present()` / `clear()` | 软件帧渲染 |
 | `handleEvents()` / `shouldQuit()` | SDL 事件循环 |
-| `consume*Request` | 暂停、seek、音量、倍速、字幕、AB 循环、截图、逐帧、章节、播放列表、打开文件 |
+| `pollCommand` | 取出一条输入命令（暂停、seek、音量、倍速、字幕、AB 循环、截图、逐帧、章节、播放列表、打开文件） |
 | `setOverlayState` / `setSubtitleText` | 控制栏和字幕文本 |
 | `getFrameCopyStats()` / `resetFrameCopyStats()` | 帧拷贝诊断 |
 
@@ -22,7 +22,7 @@ SDL 窗口、纹理、事件和简易控制栏实现。当前由 `SdlVideoRender
 ```mermaid
 flowchart LR
     SDL_EVENT[SDL events] --> DISPLAY[Display::handleEvents]
-    DISPLAY --> REQ[request flags]
+    DISPLAY --> REQ[PlaybackCommandQueue]
     REQ --> RENDERER[SdlVideoRenderer]
     RENDERER --> CORE[PlayerCore::pumpEvents]
     CORE --> DISPLAY
@@ -34,15 +34,16 @@ flowchart LR
 |---|---|
 | `PendingVideoFrame` | 待渲染帧和 Y/U/V plane 缓冲 |
 | `ControlLayout` | 控制栏、进度条、音量条区域 |
-| request flags | 输入事件转成一次性消费请求 |
+| `PlaybackCommandQueue` | 输入事件转成的待执行命令 |
+| `DragState` | 鼠标拖动进度/音量时的预览状态 |
 | `FrameCopyStats` | 软件拷贝帧数、字节和耗时 |
 
 ## 关键约束
 
 - `Display` 维护独立 render thread 和事件线程保护状态。
-- 鼠标 seek、音量拖动、热键映射都在该层转换为播放器动作。
+- 鼠标 seek、音量拖动在该层转换为命令；热键翻译委托给共享的 `input::KeyActionMapper`。
 
 ## 注意点
 
 - 新渲染链路优先走 `IVideoRenderer` 接口；`Display` 是 SDL 后端内部实现，不应重新成为上层公共依赖。
-- 修改热键动作时需要同步 `HotkeyManager` 和所有渲染输入源。
+- 修改热键动作时需要同步 `HotkeyManager` 和 `KeyActionMapper`；各渲染后端无需逐个修改。

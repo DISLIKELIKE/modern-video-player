@@ -1,4 +1,5 @@
 ﻿#include "core/playback_strategy.h"
+#include "platform/ascii_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -13,12 +14,7 @@ namespace vp::core {
 
 namespace {
 
-std::string toLowerAscii(std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return text;
-}
+using platform::toLowerAscii;
 
 void appendRendererUnique(std::vector<render::VideoRendererType>& out, render::VideoRendererType type) {
     if (type == render::VideoRendererType::Auto) {

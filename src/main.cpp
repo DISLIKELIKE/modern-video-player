@@ -190,773 +190,502 @@ void printTargetDecision(const media::PlaybackCapabilityTarget& target) {
 
 }  // namespace
 
-/// 打印 CLI 用法、验证命令和播放器交互快捷键说明。
 void printVersion() {
     std::cout << vp::build::kProductName << ' ' << vp::build::kVersion << std::endl;
 }
+
+namespace {
+
+// Each entry is printed as "       <program_name><suffix>".
+constexpr const char* kPlaybackUsageForms[] = {
+    " [media_files...] --subtitle <subtitle.(srt|ass|ssa)>",
+    " [media_files...] --subtitle-track <stream_index>",
+    " [media_files...] --subtitle-language <lang[,lang2...]|none>",
+    " [media_files...] --subtitle-forced <auto|prefer|avoid|only> --subtitle-sdh <auto|prefer|avoid|only>",
+    " [media_files...] --opengl-hdr-output-mode <auto|off|force>",
+    " [media_files...] --d3d11-hdr-output-mode <auto|off|force>",
+    " [media_files...] --opengl-3dlut <cube_lut_file>",
+    " [media_files...] --opengl-icc-profile <icc_profile_file>",
+    " [media_files...] --opengl-auto-icc",
+    " <playlist.m3u8>",
+    " --capabilities",
+};
+
+constexpr const char* kCheckUsageForms[] = {
+    " --probe-file <media_file> [--json]",
+    " --subtitle-sync-check <subtitle.(srt|ass|ssa)>",
+    " --subtitle-style-check <subtitle.(srt|ass|ssa)>",
+    " --embedded-subtitle-check <media_file>",
+    " --bitmap-subtitle-check <media_file> [stream_index]",
+    " --bitmap-subtitle-stress-check",
+    " --embedded-subtitle-list <media_file>",
+    " --embedded-subtitle-select-check <media_file> <stream_index>",
+    " --embedded-subtitle-policy-check <media_file> [lang_list] [forced_policy] [sdh_policy]",
+    " --subtitle-ownership-check <media_file>",
+    " --attachment-font-check <media_file>",
+    " --directwrite-font-collection-check <media_file>",
+    " --playlist-flow-check <media1> <media2> <media3> <media4> <media5> [more...]",
+    " --settings-persistence-check [settings_file]",
+    " --renderer-fallback-check <media_file>",
+    " --windows-backend-check <media_file>",
+    " --chapter-nav-check <media_file>",
+    " --ab-repeat-check <media_file>",
+    " --frame-step-check <media_file>",
+    " --delay-adjust-check <media_file> <subtitle.(srt|ass|ssa)>",
+    " --numeric-seek-check <media_file>",
+    " --seek-burst-serial-check <media_file> [seek_count]",
+    " --paused-seek-serial-check <media_file> [seek_count]",
+    " --close-reopen-serial-check <media_file> [sample_ms]",
+    " --serial-failsession-regression-check <media_file> [seek_count] [paused_seek_count] [sample_ms]",
+    " --forced-failsession-check <media_file> [sample_ms]",
+    " --device-lost-check <media_file> [sample_ms]",
+    " --d3d11-diagnostics",
+    " --d3d11-hdr-output-check <media_file> [sample_ms]",
+    " --opengl-diagnostics",
+    " --vulkan-diagnostics",
+    " --opengl-output-color-check <media_file> <cube_lut_file> [sample_ms]",
+    " --opengl-output-color-icc-check <media_file> [sample_ms]",
+    " --version",
+    " --performance-log-check <media_file> [sample_ms]",
+    " --interaction-freeze-check <media_file> [sample_ms]",
+    " --linux-software-audio-check <media_file> [sample_ms]",
+    " --linux-opengl-playback-check <media_file> [sample_ms]",
+    " --linux-opengl-fallback-check <media_file> [sample_ms]",
+    " --linux-vaapi-fallback-check <media_file> [sample_ms]",
+    " --libass-shaping-check <subtitle.(ass|ssa)>",
+    " --embedded-subtitle-live-packet-check <media_file> [stream_index] [max_packets]",
+    " --linux-audio-backend-smoke <media_file> [sample_ms]",
+    " --core-playback-behavior-check <media_file> [sample_ms]",
+    " --ui-interaction-check <media_file> [sample_ms]",
+    " --software-video-decode-check <media_file> [sample_ms]",
+    " --software-video-send-probe <media_file> [send_timeout_ms]",
+    " --1080p60-check <media_file> [sample_ms]",
+    " --4k-playback-check <media_file> [sample_ms]",
+    " --high-bitrate-check <media_file> [sample_ms]",
+    " --long-playback-check <media_file> [sample_ms]",
+    " --plugin-check [plugin_dir_or_file]",
+    " --streaming-buffer-check <playlist_url> [segment_limit] [target_buffer_bytes]",
+    " --adaptive-bitrate-check <manifest_url> <bandwidth_samples_csv> [segment_limit] [target_buffer_bytes]",
+    " --screenshot-check <media_file>",
+    " --evaluate-target <width> <height> <fps> <audio_channels> <video_bitrate_mbps>",
+};
+
+constexpr const char* kControlLines[] = {
+    "  SPACE - Play/Pause",
+    "  ENTER/F or ALT+ENTER - Toggle Fullscreen",
+    "  ESC - Exit Fullscreen (or Quit when windowed)",
+    "  Q - Quit",
+    "  LEFT/RIGHT - Seek -/+5s",
+    "  CTRL+LEFT/CTRL+RIGHT - Seek -/+30s",
+    "  PAGEUP/PAGEDOWN - Previous/Next media in playlist",
+    "  HOME/END - Previous/Next chapter",
+    "  A/B/C - Set A point / Set B point / Clear A-B repeat",
+    "  S - Save screenshot",
+    "  , / . - Step backward / forward one frame when paused",
+    "  J / K - Subtitle delay -/+100ms",
+    "  CTRL+J / CTRL+K - Audio delay -/+100ms",
+    "  1..9 - Jump to 10%..90% of media",
+    "  [/ ] / R - Speed down/up/reset",
+    "  V - Toggle subtitles on/off",
+    "  M - Mute/Unmute",
+    "  Mouse drag progress bar - Seek",
+    "  Mouse drag volume bar - Volume",
+    "  +/- or Up/Down - Adjust volume",
+    "  Custom hotkeys: config/player_settings.ini (hotkey.*)",
+    "  Renderer preference: config/player_settings.ini (renderer.preferred_backend)",
+    "  Restore defaults: set hotkey.restore_defaults=true then restart",
+};
+
+template <size_t N>
+void printUsageForms(const char* program_name, const char* const (&forms)[N]) {
+    for (const char* form : forms) {
+        std::cout << "       " << program_name << form << std::endl;
+    }
+}
+
+}  // namespace
+
+/// 打印 CLI 用法、验证命令和播放器交互快捷键说明。
 void printUsage(const char* program_name) {
     std::cout << vp::build::kProductName << ' ' << vp::build::kVersion << std::endl;
     std::cout << std::endl;
     std::cout << "Usage: " << program_name << " [video_file] [more_video_files...]" << std::endl;
-    std::cout << "       " << program_name << " [media_files...] --subtitle <subtitle.(srt|ass|ssa)>" << std::endl;
-    std::cout << "       " << program_name << " [media_files...] --subtitle-track <stream_index>" << std::endl;
-    std::cout << "       " << program_name << " [media_files...] --subtitle-language <lang[,lang2...]|none>" << std::endl;
-    std::cout << "       " << program_name << " [media_files...] --subtitle-forced <auto|prefer|avoid|only> --subtitle-sdh <auto|prefer|avoid|only>" << std::endl;
-    std::cout << "       " << program_name << " [media_files...] --opengl-hdr-output-mode <auto|off|force>" << std::endl;
-    std::cout << "       " << program_name << " [media_files...] --d3d11-hdr-output-mode <auto|off|force>" << std::endl;
-    std::cout << "       " << program_name << " [media_files...] --opengl-3dlut <cube_lut_file>" << std::endl;
-    std::cout << "       " << program_name << " [media_files...] --opengl-icc-profile <icc_profile_file>" << std::endl;
-    std::cout << "       " << program_name << " [media_files...] --opengl-auto-icc" << std::endl;
-    std::cout << "       " << program_name << " <playlist.m3u8>" << std::endl;
-    std::cout << "       " << program_name << " --capabilities" << std::endl;
+    printUsageForms(program_name, kPlaybackUsageForms);
     std::cout << "Launch without media to open an idle window, then drag files into it to play." << std::endl;
-    std::cout << "       " << program_name << " --probe-file <media_file> [--json]" << std::endl;
-    std::cout << "       " << program_name << " --subtitle-sync-check <subtitle.(srt|ass|ssa)>" << std::endl;
-    std::cout << "       " << program_name << " --subtitle-style-check <subtitle.(srt|ass|ssa)>" << std::endl;
-    std::cout << "       " << program_name << " --embedded-subtitle-check <media_file>" << std::endl;
-    std::cout << "       " << program_name << " --bitmap-subtitle-check <media_file> [stream_index]" << std::endl;
-    std::cout << "       " << program_name << " --bitmap-subtitle-stress-check" << std::endl;
-    std::cout << "       " << program_name << " --embedded-subtitle-list <media_file>" << std::endl;
-    std::cout << "       " << program_name << " --embedded-subtitle-select-check <media_file> <stream_index>" << std::endl;
-    std::cout << "       " << program_name << " --embedded-subtitle-policy-check <media_file> [lang_list] [forced_policy] [sdh_policy]" << std::endl;
-    std::cout << "       " << program_name << " --subtitle-ownership-check <media_file>" << std::endl;
-    std::cout << "       " << program_name << " --attachment-font-check <media_file>" << std::endl;
-    std::cout << "       " << program_name << " --directwrite-font-collection-check <media_file>" << std::endl;
-    std::cout << "       " << program_name << " --playlist-flow-check <media1> <media2> <media3> <media4> <media5> [more...]" << std::endl;
-    std::cout << "       " << program_name << " --settings-persistence-check [settings_file]" << std::endl;
-    std::cout << "       " << program_name << " --renderer-fallback-check <media_file>" << std::endl;
-    std::cout << "       " << program_name << " --windows-backend-check <media_file>" << std::endl;
-    std::cout << "       " << program_name << " --chapter-nav-check <media_file>" << std::endl;
-    std::cout << "       " << program_name << " --ab-repeat-check <media_file>" << std::endl;
-    std::cout << "       " << program_name << " --frame-step-check <media_file>" << std::endl;
-    std::cout << "       " << program_name << " --delay-adjust-check <media_file> <subtitle.(srt|ass|ssa)>" << std::endl;
-    std::cout << "       " << program_name << " --numeric-seek-check <media_file>" << std::endl;
-    std::cout << "       " << program_name << " --seek-burst-serial-check <media_file> [seek_count]" << std::endl;
-    std::cout << "       " << program_name << " --paused-seek-serial-check <media_file> [seek_count]" << std::endl;
-    std::cout << "       " << program_name << " --close-reopen-serial-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name
-              << " --serial-failsession-regression-check <media_file> [seek_count] [paused_seek_count] [sample_ms]"
-              << std::endl;
-    std::cout << "       " << program_name << " --forced-failsession-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --device-lost-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --d3d11-diagnostics" << std::endl;
-    std::cout << "       " << program_name << " --d3d11-hdr-output-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --opengl-diagnostics" << std::endl;
-    std::cout << "       " << program_name << " --vulkan-diagnostics" << std::endl;
-    std::cout << "       " << program_name << " --opengl-output-color-check <media_file> <cube_lut_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --opengl-output-color-icc-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --version" << std::endl;
-    std::cout << "       " << program_name << " --performance-log-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --interaction-freeze-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --linux-software-audio-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --linux-opengl-playback-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --linux-opengl-fallback-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --linux-vaapi-fallback-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --libass-shaping-check <subtitle.(ass|ssa)>" << std::endl;
-    std::cout << "       " << program_name
-              << " --embedded-subtitle-live-packet-check <media_file> [stream_index] [max_packets]" << std::endl;
-    std::cout << "       " << program_name << " --linux-audio-backend-smoke <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --core-playback-behavior-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --ui-interaction-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --software-video-decode-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --software-video-send-probe <media_file> [send_timeout_ms]" << std::endl;
-    std::cout << "       " << program_name << " --1080p60-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --4k-playback-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --high-bitrate-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --long-playback-check <media_file> [sample_ms]" << std::endl;
-    std::cout << "       " << program_name << " --plugin-check [plugin_dir_or_file]" << std::endl;
-    std::cout << "       " << program_name << " --streaming-buffer-check <playlist_url> [segment_limit] [target_buffer_bytes]" << std::endl;
-    std::cout << "       " << program_name << " --adaptive-bitrate-check <manifest_url> <bandwidth_samples_csv> [segment_limit] [target_buffer_bytes]" << std::endl;
-    std::cout << "       " << program_name << " --screenshot-check <media_file>" << std::endl;
-    std::cout << "       " << program_name
-              << " --evaluate-target <width> <height> <fps> <audio_channels> <video_bitrate_mbps>" << std::endl;
+    printUsageForms(program_name, kCheckUsageForms);
     std::cout << std::endl;
     std::cout << "Controls:" << std::endl;
-    std::cout << "  SPACE - Play/Pause" << std::endl;
-    std::cout << "  ENTER/F or ALT+ENTER - Toggle Fullscreen" << std::endl;
-    std::cout << "  ESC - Exit Fullscreen (or Quit when windowed)" << std::endl;
-    std::cout << "  Q - Quit" << std::endl;
-    std::cout << "  LEFT/RIGHT - Seek -/+5s" << std::endl;
-    std::cout << "  CTRL+LEFT/CTRL+RIGHT - Seek -/+30s" << std::endl;
-    std::cout << "  PAGEUP/PAGEDOWN - Previous/Next media in playlist" << std::endl;
-    std::cout << "  HOME/END - Previous/Next chapter" << std::endl;
-    std::cout << "  A/B/C - Set A point / Set B point / Clear A-B repeat" << std::endl;
-    std::cout << "  S - Save screenshot" << std::endl;
-    std::cout << "  , / . - Step backward / forward one frame when paused" << std::endl;
-    std::cout << "  J / K - Subtitle delay -/+100ms" << std::endl;
-    std::cout << "  CTRL+J / CTRL+K - Audio delay -/+100ms" << std::endl;
-    std::cout << "  1..9 - Jump to 10%..90% of media" << std::endl;
-    std::cout << "  [/ ] / R - Speed down/up/reset" << std::endl;
-    std::cout << "  V - Toggle subtitles on/off" << std::endl;
-    std::cout << "  M - Mute/Unmute" << std::endl;
-    std::cout << "  Mouse drag progress bar - Seek" << std::endl;
-    std::cout << "  Mouse drag volume bar - Volume" << std::endl;
-    std::cout << "  +/- or Up/Down - Adjust volume" << std::endl;
-    std::cout << "  Custom hotkeys: config/player_settings.ini (hotkey.*)" << std::endl;
-    std::cout << "  Renderer preference: config/player_settings.ini (renderer.preferred_backend)" << std::endl;
-    std::cout << "  Restore defaults: set hotkey.restore_defaults=true then restart" << std::endl;
+    for (const char* line : kControlLines) {
+        std::cout << line << std::endl;
+    }
     std::cout << std::endl;
 }
 
+namespace {
+
+int usageError(char* argv[]) {
+    printUsage(argv[0]);
+    return 1;
+}
+
+int exitCodeFor(bool ok) {
+    return ok ? 0 : 2;
+}
+
+// Keeps the caller's default when argv[index] is absent.
+bool parseOptionalInt(int argc, char* argv[], int index, int& value) {
+    return argc <= index || tryParseInt(argv[index], value);
+}
+
+template <bool (*Check)()>
+int runNoArgCommand(int argc, char* argv[]) {
+    if (argc != 2) {
+        return usageError(argv);
+    }
+    return exitCodeFor(Check());
+}
+
+template <bool (*Check)(const std::string&)>
+int runFileCommand(int argc, char* argv[]) {
+    if (argc != 3) {
+        return usageError(argv);
+    }
+    return exitCodeFor(Check(argv[2]));
+}
+
+// <file> [int]
+template <bool (*Check)(const std::string&, int), int DefaultValue>
+int runFileIntCommand(int argc, char* argv[]) {
+    if (argc != 3 && argc != 4) {
+        return usageError(argv);
+    }
+    int value = DefaultValue;
+    if (!parseOptionalInt(argc, argv, 3, value)) {
+        return usageError(argv);
+    }
+    return exitCodeFor(Check(argv[2], value));
+}
+
+int runVersionCommand(int, char*[]) {
+    printVersion();
+    return 0;
+}
+
+int runCapabilitiesCommand(int, char*[]) {
+    printCapabilityMatrix();
+    return 0;
+}
+
+int runEvaluateTargetCommand(int argc, char* argv[]) {
+    if (argc < 7) {
+        return usageError(argv);
+    }
+
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    double fps = 0.0;
+    double bitrate_mbps = 0.0;
+    if (!tryParseInt(argv[2], width) ||
+        !tryParseInt(argv[3], height) ||
+        !tryParseDouble(argv[4], fps) ||
+        !tryParseInt(argv[5], channels) ||
+        !tryParseDouble(argv[6], bitrate_mbps)) {
+        return usageError(argv);
+    }
+
+    media::PlaybackCapabilityTarget target{};
+    target.width = width;
+    target.height = height;
+    target.fps = fps;
+    target.audio_channels = channels;
+    target.video_bitrate = static_cast<uint64_t>(std::max(0.0, bitrate_mbps) * 1000000.0);
+    printTargetDecision(target);
+    return 0;
+}
+
+int runProbeFileCommand(int argc, char* argv[]) {
+    std::string media_path;
+    bool output_json = false;
+
+    for (int i = 2; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--json") {
+            output_json = true;
+            continue;
+        }
+        if (media_path.empty()) {
+            media_path = arg;
+            continue;
+        }
+        return usageError(argv);
+    }
+
+    if (media_path.empty()) {
+        return usageError(argv);
+    }
+
+    const ProbeReport report = collectFileProbeReport(media_path);
+    if (output_json) {
+        printFileProbeJsonReport(report);
+    } else {
+        printFileProbeTextReport(report);
+    }
+    return report.exit_code;
+}
+
+int runEmbeddedSubtitleSelectCommand(int argc, char* argv[]) {
+    if (argc != 4) {
+        return usageError(argv);
+    }
+    int stream_index = -1;
+    if (!tryParseInt(argv[3], stream_index)) {
+        return usageError(argv);
+    }
+    return exitCodeFor(diagnostics::runEmbeddedSubtitleSelectCheck(argv[2], stream_index));
+}
+
+int runEmbeddedSubtitlePolicyCommand(int argc, char* argv[]) {
+    if (argc < 3 || argc > 6) {
+        return usageError(argv);
+    }
+    subtitle::EmbeddedSubtitleSelectionPolicy policy{};
+    if (argc >= 4 && !parsePreferredSubtitleLanguages(argv[3], policy.preferred_languages)) {
+        return usageError(argv);
+    }
+    if (argc >= 5 && !parseEmbeddedSubtitleForcedPolicy(argv[4], policy.forced_policy)) {
+        return usageError(argv);
+    }
+    if (argc >= 6 && !parseEmbeddedSubtitleSdhPolicy(argv[5], policy.sdh_policy)) {
+        return usageError(argv);
+    }
+    return exitCodeFor(runEmbeddedSubtitlePolicyCheck(argv[2], policy));
+}
+
+int runPlaylistFlowCommand(int argc, char* argv[]) {
+    if (argc < 3) {
+        return usageError(argv);
+    }
+    std::vector<std::string> media_inputs;
+    media_inputs.reserve(static_cast<size_t>(argc - 2));
+    for (int i = 2; i < argc; ++i) {
+        media_inputs.push_back(argv[i]);
+    }
+    return exitCodeFor(runPlaylistFlowCheck(media_inputs));
+}
+
+int runSettingsPersistenceCommand(int argc, char* argv[]) {
+    if (argc > 3) {
+        return usageError(argv);
+    }
+    const std::string override_path = (argc == 3) ? argv[2] : std::string{};
+    return exitCodeFor(runSettingsPersistenceCheck(override_path));
+}
+
+int runWindowsBackendSessionCommand(int argc, char* argv[]) {
+    if (argc != 4) {
+        return usageError(argv);
+    }
+    runWindowsBackendSessionCheckAndExit(argv[2], argv[3]);
+}
+
+int runWindowsBackendCommand(int argc, char* argv[]) {
+    if (argc != 3) {
+        return usageError(argv);
+    }
+    return exitCodeFor(runWindowsBackendPlaybackCheck(argv[0], argv[2]));
+}
+
+int runDelayAdjustCommand(int argc, char* argv[]) {
+    if (argc != 4) {
+        return usageError(argv);
+    }
+    return exitCodeFor(runDelayAdjustCheck(argv[2], argv[3]));
+}
+
+int runSerialFailSessionRegressionCommand(int argc, char* argv[]) {
+    if (argc < 3 || argc > 6) {
+        return usageError(argv);
+    }
+    int seek_count = 6;
+    int paused_seek_count = 4;
+    int sample_ms = 900;
+    if (!parseOptionalInt(argc, argv, 3, seek_count) ||
+        !parseOptionalInt(argc, argv, 4, paused_seek_count) ||
+        !parseOptionalInt(argc, argv, 5, sample_ms)) {
+        return usageError(argv);
+    }
+    return exitCodeFor(runSerialFailSessionRegressionCheck(argv[2], seek_count, paused_seek_count, sample_ms));
+}
+
+int runOpenGLOutputColorCommand(int argc, char* argv[]) {
+    if (argc != 4 && argc != 5) {
+        return usageError(argv);
+    }
+    int sample_ms = 1200;
+    if (!parseOptionalInt(argc, argv, 4, sample_ms)) {
+        return usageError(argv);
+    }
+    return exitCodeFor(runOpenGLOutputColorCheck(argv[2], argv[3], sample_ms));
+}
+
+int runEmbeddedSubtitleLivePacketCommand(int argc, char* argv[]) {
+    if (argc != 3 && argc != 4 && argc != 5) {
+        return usageError(argv);
+    }
+    int stream_index = -1;
+    int max_packets = 120;
+    if (!parseOptionalInt(argc, argv, 3, stream_index) ||
+        !parseOptionalInt(argc, argv, 4, max_packets)) {
+        return usageError(argv);
+    }
+    return exitCodeFor(runEmbeddedSubtitleLivePacketCheck(argv[2], stream_index, max_packets));
+}
+
+int runSoftwareVideoDecodeCommand(int argc, char* argv[]) {
+    if (argc != 3 && argc != 4) {
+        return usageError(argv);
+    }
+    int sample_ms = 2000;
+    if (!parseOptionalInt(argc, argv, 3, sample_ms)) {
+        return usageError(argv);
+    }
+    runSoftwareVideoDecodeCheckAndExit(argv[2], sample_ms);
+}
+
+int runSoftwareVideoSendProbeCommand(int argc, char* argv[]) {
+    if (argc != 3 && argc != 4) {
+        return usageError(argv);
+    }
+    int send_timeout_ms = 1500;
+    if (!parseOptionalInt(argc, argv, 3, send_timeout_ms)) {
+        return usageError(argv);
+    }
+    runSoftwareVideoSendProbeAndExit(argv[2], send_timeout_ms);
+}
+
+int run4kPlaybackCommand(int argc, char* argv[]) {
+    if (argc != 3 && argc != 4) {
+        return usageError(argv);
+    }
+    int sample_ms = 2000;
+    if (!parseOptionalInt(argc, argv, 3, sample_ms)) {
+        return usageError(argv);
+    }
+    return exitCodeFor(run4kPlaybackCheck(argv[0], argv[2], sample_ms));
+}
+
+int runPluginCommand(int argc, char* argv[]) {
+    if (argc > 3) {
+        return usageError(argv);
+    }
+    const std::string plugin_input = (argc == 3) ? argv[2] : std::string{};
+    return exitCodeFor(runPluginCheck(argv[0], plugin_input));
+}
+
+int runStreamingBufferCommand(int argc, char* argv[]) {
+    if (argc != 3 && argc != 4 && argc != 5) {
+        return usageError(argv);
+    }
+    int segment_limit = 3;
+    int target_buffer_bytes = 256;
+    if (!parseOptionalInt(argc, argv, 3, segment_limit) ||
+        !parseOptionalInt(argc, argv, 4, target_buffer_bytes)) {
+        return usageError(argv);
+    }
+    return exitCodeFor(runStreamingBufferCheck(argv[2], segment_limit, target_buffer_bytes));
+}
+
+int runAdaptiveBitrateCommand(int argc, char* argv[]) {
+    if (argc != 4 && argc != 5 && argc != 6) {
+        return usageError(argv);
+    }
+    int segment_limit = 2;
+    int target_buffer_bytes = 256;
+    if (!parseOptionalInt(argc, argv, 4, segment_limit) ||
+        !parseOptionalInt(argc, argv, 5, target_buffer_bytes)) {
+        return usageError(argv);
+    }
+    return exitCodeFor(runAdaptiveBitrateCheck(argv[2], argv[3], segment_limit, target_buffer_bytes));
+}
+
+struct CliCommand {
+    const char* name;
+    int (*run)(int argc, char* argv[]);
+};
+
+const CliCommand kCliCommands[] = {
+    {"--version", runVersionCommand},
+    {"--capabilities", runCapabilitiesCommand},
+    {"--evaluate-target", runEvaluateTargetCommand},
+    {"--probe-file", runProbeFileCommand},
+    {"--subtitle-sync-check", runFileCommand<runSubtitleSyncCheck>},
+    {"--subtitle-style-check", runFileCommand<runSubtitleStyleCheck>},
+    {"--embedded-subtitle-check", runFileCommand<diagnostics::runEmbeddedSubtitleCheck>},
+    {"--bitmap-subtitle-check", runFileIntCommand<runBitmapSubtitleCheck, -1>},
+    {"--bitmap-subtitle-stress-check", runNoArgCommand<runBitmapSubtitleStressCheck>},
+    {"--embedded-subtitle-list", runFileCommand<diagnostics::runEmbeddedSubtitleListCheck>},
+    {"--embedded-subtitle-select-check", runEmbeddedSubtitleSelectCommand},
+    {"--embedded-subtitle-policy-check", runEmbeddedSubtitlePolicyCommand},
+    {"--subtitle-ownership-check", runFileCommand<runSubtitleOwnershipCheck>},
+    {"--attachment-font-check", runFileCommand<runAttachmentFontCheck>},
+    {"--directwrite-font-collection-check", runFileCommand<runDirectWriteFontCollectionCheck>},
+    {"--playlist-flow-check", runPlaylistFlowCommand},
+    {"--settings-persistence-check", runSettingsPersistenceCommand},
+    {"--renderer-fallback-check", runFileCommand<runRendererFallbackCheck>},
+    {"--windows-backend-session-check", runWindowsBackendSessionCommand},
+    {"--windows-backend-check", runWindowsBackendCommand},
+    {"--chapter-nav-check", runFileCommand<runChapterNavigationCheck>},
+    {"--ab-repeat-check", runFileCommand<runABRepeatCheck>},
+    {"--frame-step-check", runFileCommand<runFrameStepCheck>},
+    {"--delay-adjust-check", runDelayAdjustCommand},
+    {"--numeric-seek-check", runFileCommand<runNumericSeekCheck>},
+    {"--seek-burst-serial-check", runFileIntCommand<runSeekBurstSerialCheck, 6>},
+    {"--paused-seek-serial-check", runFileIntCommand<runPausedSeekSerialCheck, 4>},
+    {"--close-reopen-serial-check", runFileIntCommand<runCloseReopenSerialCheck, 900>},
+    {"--serial-failsession-regression-check", runSerialFailSessionRegressionCommand},
+    {"--forced-failsession-check", runFileIntCommand<runForcedFailSessionCheck, 1500>},
+    {"--device-lost-check", runFileIntCommand<runDeviceLostCheck, 4000>},
+    {"--d3d11-diagnostics", runNoArgCommand<runD3D11Diagnostics>},
+    {"--d3d11-hdr-output-check", runFileIntCommand<runD3D11HdrOutputCheck, 1200>},
+    {"--opengl-diagnostics", runNoArgCommand<runOpenGLDiagnostics>},
+    {"--vulkan-diagnostics", runNoArgCommand<runVulkanDiagnostics>},
+    {"--opengl-output-color-check", runOpenGLOutputColorCommand},
+    {"--opengl-output-color-icc-check", runFileIntCommand<runOpenGLOutputColorIccCheck, 1200>},
+    {"--performance-log-check", runFileIntCommand<runPerformanceLogCheck, 1500>},
+    {"--interaction-freeze-check", runFileIntCommand<runInteractionFreezeCheck, 1800>},
+    {"--linux-software-audio-check", runFileIntCommand<runLinuxSoftwareAudioCheck, 1800>},
+    {"--linux-opengl-playback-check", runFileIntCommand<runLinuxOpenGLPlaybackCheck, 1800>},
+    {"--linux-opengl-fallback-check", runFileIntCommand<runLinuxOpenGLFallbackCheck, 1800>},
+    {"--linux-vaapi-fallback-check", runFileIntCommand<runLinuxVaapiFallbackCheck, 1800>},
+    {"--libass-shaping-check", runFileCommand<diagnostics::runLibassShapingCheck>},
+    {"--embedded-subtitle-live-packet-check", runEmbeddedSubtitleLivePacketCommand},
+    {"--linux-audio-backend-smoke", runFileIntCommand<runLinuxAudioBackendSmoke, 1800>},
+    {"--core-playback-behavior-check", runFileIntCommand<runCorePlaybackBehaviorCheck, 1800>},
+    {"--ui-interaction-check", runFileIntCommand<runUiInteractionCheck, 1800>},
+    {"--software-video-decode-check", runSoftwareVideoDecodeCommand},
+    {"--software-video-send-probe", runSoftwareVideoSendProbeCommand},
+    {"--1080p60-check", runFileIntCommand<run1080p60Check, 5000>},
+    {"--4k-playback-check", run4kPlaybackCommand},
+    {"--high-bitrate-check", runFileIntCommand<runHighBitrateCheck, 3000>},
+    {"--long-playback-check", runFileIntCommand<runLongPlaybackCheck, 10000>},
+    {"--plugin-check", runPluginCommand},
+    {"--streaming-buffer-check", runStreamingBufferCommand},
+    {"--adaptive-bitrate-check", runAdaptiveBitrateCommand},
+    {"--screenshot-check", runFileCommand<diagnostics::runScreenshotCheck>},
+};
+
+}  // namespace
+
 /// 程序主入口；分发 CLI 检查命令或进入正常播放模式。
 int main(int argc, char* argv[]) {
-    if (argc >= 2 && std::string(argv[1]) == "--version") {
-        printVersion();
-        return 0;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--capabilities") {
-        printCapabilityMatrix();
-        return 0;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--evaluate-target") {
-        if (argc < 7) {
-            printUsage(argv[0]);
-            return 1;
-        }
-
-        int width = 0;
-        int height = 0;
-        int channels = 0;
-        double fps = 0.0;
-        double bitrate_mbps = 0.0;
-        if (!tryParseInt(argv[2], width) ||
-            !tryParseInt(argv[3], height) ||
-            !tryParseDouble(argv[4], fps) ||
-            !tryParseInt(argv[5], channels) ||
-            !tryParseDouble(argv[6], bitrate_mbps)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-
-        media::PlaybackCapabilityTarget target{};
-        target.width = width;
-        target.height = height;
-        target.fps = fps;
-        target.audio_channels = channels;
-        target.video_bitrate = static_cast<uint64_t>(std::max(0.0, bitrate_mbps) * 1000000.0);
-        printTargetDecision(target);
-        return 0;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--probe-file") {
-        std::string media_path;
-        bool output_json = false;
-
-        for (int i = 2; i < argc; ++i) {
-            const std::string arg = argv[i];
-            if (arg == "--json") {
-                output_json = true;
-                continue;
+    if (argc >= 2) {
+        const std::string command = argv[1];
+        for (const CliCommand& entry : kCliCommands) {
+            if (command == entry.name) {
+                return entry.run(argc, argv);
             }
-            if (media_path.empty()) {
-                media_path = arg;
-                continue;
-            }
-            printUsage(argv[0]);
-            return 1;
         }
-
-        if (media_path.empty()) {
-            printUsage(argv[0]);
-            return 1;
-        }
-
-        const ProbeReport report = collectFileProbeReport(media_path);
-        if (output_json) {
-            printFileProbeJsonReport(report);
-        } else {
-            printFileProbeTextReport(report);
-        }
-        return report.exit_code;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--subtitle-sync-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runSubtitleSyncCheck(argv[2]) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--subtitle-style-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runSubtitleStyleCheck(argv[2]) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--embedded-subtitle-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return diagnostics::runEmbeddedSubtitleCheck(argv[2]) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--bitmap-subtitle-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int stream_index = -1;
-        if (argc == 4 && !tryParseInt(argv[3], stream_index)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runBitmapSubtitleCheck(argv[2], stream_index) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--bitmap-subtitle-stress-check") {
-        if (argc != 2) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runBitmapSubtitleStressCheck() ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--embedded-subtitle-list") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return diagnostics::runEmbeddedSubtitleListCheck(argv[2]) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--embedded-subtitle-select-check") {
-        if (argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int stream_index = -1;
-        if (!tryParseInt(argv[3], stream_index)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return diagnostics::runEmbeddedSubtitleSelectCheck(argv[2], stream_index) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--embedded-subtitle-policy-check") {
-        if (argc < 3 || argc > 6) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        subtitle::EmbeddedSubtitleSelectionPolicy policy{};
-        if (argc >= 4 && !parsePreferredSubtitleLanguages(argv[3], policy.preferred_languages)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        if (argc >= 5 && !parseEmbeddedSubtitleForcedPolicy(argv[4], policy.forced_policy)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        if (argc >= 6 && !parseEmbeddedSubtitleSdhPolicy(argv[5], policy.sdh_policy)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runEmbeddedSubtitlePolicyCheck(argv[2], policy) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--subtitle-ownership-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runSubtitleOwnershipCheck(argv[2]) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--attachment-font-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runAttachmentFontCheck(argv[2]) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--directwrite-font-collection-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runDirectWriteFontCollectionCheck(argv[2]) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--playlist-flow-check") {
-        if (argc < 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        std::vector<std::string> media_inputs;
-        media_inputs.reserve(static_cast<size_t>(argc - 2));
-        for (int i = 2; i < argc; ++i) {
-            media_inputs.push_back(argv[i]);
-        }
-        return runPlaylistFlowCheck(media_inputs) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--settings-persistence-check") {
-        if (argc > 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        const std::string override_path = (argc == 3) ? argv[2] : std::string{};
-        return runSettingsPersistenceCheck(override_path) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--renderer-fallback-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runRendererFallbackCheck(argv[2]) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--windows-backend-session-check") {
-        if (argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        runWindowsBackendSessionCheckAndExit(argv[2], argv[3]);
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--windows-backend-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runWindowsBackendPlaybackCheck(argv[0], argv[2]) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--chapter-nav-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runChapterNavigationCheck(argv[2]) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--ab-repeat-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runABRepeatCheck(argv[2]) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--frame-step-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runFrameStepCheck(argv[2]) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--delay-adjust-check") {
-        if (argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runDelayAdjustCheck(argv[2], argv[3]) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--numeric-seek-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runNumericSeekCheck(argv[2]) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--seek-burst-serial-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int seek_count = 6;
-        if (argc == 4 && !tryParseInt(argv[3], seek_count)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runSeekBurstSerialCheck(argv[2], seek_count) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--paused-seek-serial-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int seek_count = 4;
-        if (argc == 4 && !tryParseInt(argv[3], seek_count)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runPausedSeekSerialCheck(argv[2], seek_count) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--close-reopen-serial-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 900;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runCloseReopenSerialCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--serial-failsession-regression-check") {
-        if (argc < 3 || argc > 6) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int seek_count = 6;
-        int paused_seek_count = 4;
-        int sample_ms = 900;
-        if (argc >= 4 && !tryParseInt(argv[3], seek_count)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        if (argc >= 5 && !tryParseInt(argv[4], paused_seek_count)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        if (argc >= 6 && !tryParseInt(argv[5], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runSerialFailSessionRegressionCheck(argv[2], seek_count, paused_seek_count, sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--forced-failsession-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1500;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runForcedFailSessionCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--device-lost-check") {
-        int sample_ms = 4000;
-        if ((argc != 3 && argc != 4) || (argc == 4 && !tryParseInt(argv[3], sample_ms))) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runDeviceLostCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--d3d11-diagnostics") {
-        if (argc != 2) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runD3D11Diagnostics() ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--d3d11-hdr-output-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1200;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runD3D11HdrOutputCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--opengl-diagnostics") {
-        if (argc != 2) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runOpenGLDiagnostics() ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--vulkan-diagnostics") {
-        if (argc != 2) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runVulkanDiagnostics() ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--opengl-output-color-check") {
-        if (argc != 4 && argc != 5) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1200;
-        if (argc == 5 && !tryParseInt(argv[4], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runOpenGLOutputColorCheck(argv[2], argv[3], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--opengl-output-color-icc-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1200;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runOpenGLOutputColorIccCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--performance-log-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1500;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runPerformanceLogCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--interaction-freeze-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1800;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runInteractionFreezeCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--linux-software-audio-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1800;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runLinuxSoftwareAudioCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--linux-opengl-playback-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1800;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runLinuxOpenGLPlaybackCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--linux-opengl-fallback-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1800;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runLinuxOpenGLFallbackCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--linux-vaapi-fallback-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1800;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runLinuxVaapiFallbackCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--libass-shaping-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return diagnostics::runLibassShapingCheck(argv[2]) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--embedded-subtitle-live-packet-check") {
-        if (argc != 3 && argc != 4 && argc != 5) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int stream_index = -1;
-        int max_packets = 120;
-        if (argc >= 4 && !tryParseInt(argv[3], stream_index)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        if (argc == 5 && !tryParseInt(argv[4], max_packets)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runEmbeddedSubtitleLivePacketCheck(argv[2], stream_index, max_packets) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--linux-audio-backend-smoke") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1800;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runLinuxAudioBackendSmoke(argv[2], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--core-playback-behavior-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1800;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runCorePlaybackBehaviorCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--ui-interaction-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 1800;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runUiInteractionCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--software-video-decode-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 2000;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        runSoftwareVideoDecodeCheckAndExit(argv[2], sample_ms);
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--software-video-send-probe") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int send_timeout_ms = 1500;
-        if (argc == 4 && !tryParseInt(argv[3], send_timeout_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        runSoftwareVideoSendProbeAndExit(argv[2], send_timeout_ms);
-    }
-    if (argc >= 2 && std::string(argv[1]) == "--1080p60-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 5000;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return run1080p60Check(argv[2], sample_ms) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--4k-playback-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 2000;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return run4kPlaybackCheck(argv[0], argv[2], sample_ms) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--high-bitrate-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 3000;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runHighBitrateCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--long-playback-check") {
-        if (argc != 3 && argc != 4) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int sample_ms = 10000;
-        if (argc == 4 && !tryParseInt(argv[3], sample_ms)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runLongPlaybackCheck(argv[2], sample_ms) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--plugin-check") {
-        if (argc > 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        const std::string plugin_input = (argc == 3) ? argv[2] : std::string{};
-        return runPluginCheck(argv[0], plugin_input) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--streaming-buffer-check") {
-        if (argc != 3 && argc != 4 && argc != 5) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int segment_limit = 3;
-        int target_buffer_bytes = 256;
-        if (argc >= 4 && !tryParseInt(argv[3], segment_limit)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        if (argc == 5 && !tryParseInt(argv[4], target_buffer_bytes)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runStreamingBufferCheck(argv[2], segment_limit, target_buffer_bytes) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--adaptive-bitrate-check") {
-        if (argc != 4 && argc != 5 && argc != 6) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        int segment_limit = 2;
-        int target_buffer_bytes = 256;
-        if (argc >= 5 && !tryParseInt(argv[4], segment_limit)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        if (argc == 6 && !tryParseInt(argv[5], target_buffer_bytes)) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return runAdaptiveBitrateCheck(argv[2], argv[3], segment_limit, target_buffer_bytes) ? 0 : 2;
-    }
-
-    if (argc >= 2 && std::string(argv[1]) == "--screenshot-check") {
-        if (argc != 3) {
-            printUsage(argv[0]);
-            return 1;
-        }
-        return diagnostics::runScreenshotCheck(argv[2]) ? 0 : 2;
     }
 
     PlaybackCliArgs cli_args;

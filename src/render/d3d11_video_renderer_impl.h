@@ -2,6 +2,7 @@
 
 // D3D11VideoRenderer::Impl definition shared by the d3d11_*.cpp files.
 #include "d3d11_renderer_internal.h"
+#include "input/key_action_mapper.h"
 
 namespace vp::render {
 
@@ -19,28 +20,7 @@ public:
     void clear();
     void handleEvents();
     bool shouldQuit() const { return should_quit_.load(); }
-    bool consumeTogglePauseRequest();
-    bool consumeSeekRequest(double& normalized_position);
-    bool consumeSeekDeltaRequest(double& delta_seconds);
-    bool consumeVolumeChangeRequest(float& volume);
-    bool consumeSpeedChangeRequest(double& speed_delta);
-    bool consumeResetSpeedRequest();
-    bool consumeToggleSubtitleRequest();
-    bool consumeSetABRepeatStartRequest();
-    bool consumeSetABRepeatEndRequest();
-    bool consumeClearABRepeatRequest();
-    bool consumeScreenshotRequest();
-    bool consumeStepFrameBackwardRequest();
-    bool consumeStepFrameForwardRequest();
-    bool consumePreviousSubtitleTrackRequest();
-    bool consumeNextSubtitleTrackRequest();
-    bool consumeSubtitleDelayChangeRequest(double& delta_seconds);
-    bool consumeAudioDelayChangeRequest(double& delta_seconds);
-    bool consumeNextChapterRequest();
-    bool consumePreviousChapterRequest();
-    bool consumeNextItemRequest();
-    bool consumePreviousItemRequest();
-    bool consumeOpenFileRequest(std::string& path);
+    bool pollCommand(input::PlaybackCommand& command);
     void setOverlayState(double position, double duration, float volume, bool paused);
     void setSubtitleClock(double subtitle_time_seconds);
     void setSubtitleText(const std::string& text);
@@ -81,6 +61,9 @@ private:
     bool createSwapChainForWindow();
     bool createBackBuffer();
     bool createShaders();
+    bool createVideoShaders();
+    bool createOverlayShaders();
+    bool createShaderBuffers();
     bool createBlendState();
     bool createTextResources();
     bool createTextTarget();
@@ -102,14 +85,35 @@ private:
     ControlLayout computeControlLayout(int window_width, int window_height) const;
     void drawSubtitleLocked(const ControlLayout& layout);
     bool refreshOutputBindingLocked();
+    struct HdrPresentTarget {
+        bool enable{false};
+        std::string decision{"not-evaluated"};
+        DXGI_FORMAT format{DXGI_FORMAT_B8G8R8A8_UNORM};
+        DXGI_COLOR_SPACE_TYPE color_space{DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709};
+    };
+
     bool updateHdrPresentationLocked(const AVFrame* frame);
+    std::string evaluateHdrPresentDecision(bool content_hdr, bool& enable_hdr) const;
+    bool ensureSwapChainFormatLocked(DXGI_FORMAT format);
+    void fallbackToSdrLocked(HdrPresentTarget& target, const char* error, const char* decision);
+    void applyHdrSwapChainLocked(HdrPresentTarget& target);
+    void applyHdrMetadataLocked(const AVFrame* frame, bool enable_hdr);
     void updatePresentTiming(uint64_t value_us);
     void markHdrOutputDirty();
     bool renderLocked();
+    void drawVideoFrameLocked();
+    void drawControlOverlayLocked(const ControlLayout& layout);
+    bool presentSwapChainLocked();
     void redrawIfPaused();
     void resetRequests();
     void resetHdrDiagnosticsLocked();
     void toggleFullscreen();
+    bool handleKeyDown(const SDL_KeyboardEvent& key_event);
+    bool handleWindowEvent(const SDL_WindowEvent& window_event);
+    bool handleMouseEvent(const SDL_Event& event);
+    void updateSeekPreviewFromMouse(int mouse_x, const ControlLayout& layout);
+    void updateVolumeFromMouse(int mouse_x, const ControlLayout& layout);
+    void commitSeekPreview();
 
     platform::SdlSubsystemGuard sdl_guard_;
     SDL_Window* window_{nullptr};
@@ -134,38 +138,12 @@ private:
     std::atomic<bool> overlay_paused_{false};
     std::vector<subtitle::SubtitleItem> subtitle_items_;
     std::atomic<bool> subtitle_has_animated_content_{false};
-    input::HotkeyManager hotkey_manager_{};
 
-    bool toggle_pause_requested_{false};
-    bool seek_requested_{false};
-    double seek_ratio_{0.0};
-    bool seek_delta_requested_{false};
-    double seek_delta_seconds_{0.0};
-    bool volume_change_requested_{false};
-    float requested_volume_{1.0f};
-    bool speed_change_requested_{false};
-    double speed_delta_{0.0};
-    bool speed_reset_requested_{false};
-    bool subtitle_toggle_requested_{false};
-    bool ab_repeat_start_requested_{false};
-    bool ab_repeat_end_requested_{false};
-    bool ab_repeat_clear_requested_{false};
-    bool screenshot_requested_{false};
-    bool step_frame_backward_requested_{false};
-    bool step_frame_forward_requested_{false};
-    bool subtitle_delay_change_requested_{false};
-    double subtitle_delay_delta_seconds_{0.0};
-    bool audio_delay_change_requested_{false};
-    double audio_delay_delta_seconds_{0.0};
-    bool next_chapter_requested_{false};
-    bool previous_chapter_requested_{false};
-    bool next_item_requested_{false};
-    bool previous_item_requested_{false};
-    bool open_file_requested_{false};
-    std::string open_file_path_;
-    float last_nonzero_volume_{1.0f};
+    input::PlaybackCommandQueue commands_;
+    input::KeyActionMapper key_mapper_;
     bool dragging_seek_{false};
     bool dragging_volume_{false};
+    float drag_volume_{1.0f};
     bool seek_preview_active_{false};
     double seek_preview_ratio_{0.0};
 

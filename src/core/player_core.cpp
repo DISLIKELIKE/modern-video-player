@@ -31,25 +31,7 @@ PlayerCore::~PlayerCore() {
 /// 打开媒体，并串起渲染器、音频设备、解码器和内部队列资源。
 bool PlayerCore::open(const std::string& filename) {
     close();
-    {
-        std::lock_guard<std::mutex> lock(open_file_request_mutex_);
-        open_file_requested_ = false;
-        open_file_path_.clear();
-    }
-    playback_input_source_ = nullptr;
-    render_overlay_sink_ = nullptr;
-    event_thread_id_ = std::this_thread::get_id();
-    event_thread_violation_logged_.store(false);
-
-    transitionSessionState(SessionState::Opening, "open requested");
-    transitionRunState(RunState::Stopped, "open requested");
-    transitionPipelinePhase(PipelinePhase::Idle, "open requested");
-    setEofReached(false, "open requested");
-    clearPendingSeekSerial("open requested");
-    setDeferredStopPending(false, "open requested");
-    clearDeferredFailSession("open requested");
-    setEndedReason(EndedReason::None, "open requested");
-    publishPlaybackStateFromInternalState("open requested");
+    resetOpenRequestState();
 
     const auto fail_open = [&](ErrorCode code, const char* message, const char* reason) {
         transitionRunState(RunState::Stopped, reason);
@@ -71,56 +53,63 @@ bool PlayerCore::open(const std::string& filename) {
     }
 
     current_media_source_path_ = filename;
-    const subtitle::SubtitleFontRegistrationSummary attachment_font_summary =
-        subtitle::ensureMediaAttachmentFontsRegistered(current_media_source_path_, demuxer_->getFormatContext());
-    LOG_INFO("Subtitle attachment font session: media=" << current_media_source_path_
-             << ", attachment_streams=" << attachment_font_summary.discovered_attachment_stream_count
-             << ", extracted=" << attachment_font_summary.extracted_file_count
-             << ", registered=" << attachment_font_summary.registered_file_count
-             << ", invalid=" << attachment_font_summary.invalid_attachment_stream_count
-             << ", cache="
-             << (attachment_font_summary.extraction_cache_path.empty()
-                     ? std::string("none")
-                     : attachment_font_summary.extraction_cache_path));
-    const std::vector<subtitle::EmbeddedSubtitleTrackInfo> embedded_tracks =
-        subtitle::listEmbeddedSubtitleTracks(current_media_source_path_);
-    {
-        std::lock_guard<std::mutex> lock(subtitle_mutex_);
-        embedded_subtitle_tracks_ = embedded_tracks;
-        embedded_subtitle_selected_stream_index_ = -1;
-    }
-    clearEmbeddedSubtitles();
-    int target_embedded_stream = -1;
-    subtitle::EmbeddedSubtitleSelectionPolicy embedded_policy{};
-    {
-        std::lock_guard<std::mutex> lock(subtitle_mutex_);
-        embedded_policy = embedded_subtitle_selection_policy_;
-    }
-    if (preferred_embedded_subtitle_stream_index_ >= 0) {
-        const auto preferred_it = std::find_if(embedded_tracks.begin(),
-                                               embedded_tracks.end(),
-                                               [this](const subtitle::EmbeddedSubtitleTrackInfo& track) {
-                                                   return track.stream_index == preferred_embedded_subtitle_stream_index_ &&
-                                                          track.supported_codec;
-                                               });
-        if (preferred_it != embedded_tracks.end()) {
-            target_embedded_stream = preferred_embedded_subtitle_stream_index_;
-        } else {
-            LOG_WARNING("Preferred embedded subtitle stream is unavailable: stream_index="
-                        << preferred_embedded_subtitle_stream_index_);
-        }
-    }
-    if (target_embedded_stream < 0) {
-        target_embedded_stream = subtitle::selectBestEmbeddedSubtitleStream(embedded_tracks, embedded_policy);
-    }
-    if (target_embedded_stream >= 0 && !selectEmbeddedSubtitleStream(target_embedded_stream)) {
-        LOG_WARNING("Failed to load selected embedded subtitle stream: stream_index=" << target_embedded_stream);
-    }
+    selectInitialSubtitleTrack();
     const MediaInfo& info = demuxer_->getMediaInfo();
     const bool has_video_stream = info.video_stream_idx >= 0;
     const bool has_audio_stream = info.audio_stream_idx >= 0;
-    const std::string video_codec_name = demuxer_->videoCodecName();
-    const platform::PlatformCapabilities platform_capabilities = platform::PlatformCapabilitiesProbe::detect();
+    platform::PlatformCapabilities platform_capabilities{};
+    const PlaybackOpenPlan open_plan = buildOpenPlan(info, platform_capabilities);
+    recordStartupPlan(platform_capabilities, open_plan);
+    rebuildChapterPoints();
+    if (has_video_stream) {
+        const OpenStepFailure renderer_failure = initVideoRenderer(info, open_plan, platform_capabilities);
+        if (renderer_failure.failed) {
+            return fail_open(renderer_failure.code, renderer_failure.message, renderer_failure.reason);
+        }
+    } else {
+        startup_selected_renderer_ = "None";
+        startup_renderer_fallback_reason_ = "no-video-stream";
+    }
+    const OpenStepFailure audio_failure = initAudioOutput(info, has_video_stream, has_audio_stream);
+    if (audio_failure.failed) {
+        return fail_open(audio_failure.code, audio_failure.message, audio_failure.reason);
+    }
+
+    // Decoder init is required for playback; fail fast if it cannot be set up.
+    if (!initDecoders(open_plan)) {
+        return fail_open(ErrorCode::DecoderInitFailed, "failed to initialize decoders", "open decoder init failed");
+    }
+
+    finishOpen(info, has_video_stream, has_audio_stream);
+    return true;
+}
+
+/// 清空上一会话遗留的打开请求与输入源，并把状态机切到 Opening。
+void PlayerCore::resetOpenRequestState() {
+    {
+        std::lock_guard<std::mutex> lock(open_file_request_mutex_);
+        open_file_requested_ = false;
+        open_file_path_.clear();
+    }
+    playback_input_source_ = nullptr;
+    render_overlay_sink_ = nullptr;
+    event_thread_id_ = std::this_thread::get_id();
+    event_thread_violation_logged_.store(false);
+
+    transitionSessionState(SessionState::Opening, "open requested");
+    transitionRunState(RunState::Stopped, "open requested");
+    transitionPipelinePhase(PipelinePhase::Idle, "open requested");
+    setEofReached(false, "open requested");
+    clearPendingSeekSerial("open requested");
+    setDeferredStopPending(false, "open requested");
+    clearDeferredFailSession("open requested");
+    setEndedReason(EndedReason::None, "open requested");
+    publishPlaybackStateFromInternalState("open requested");
+}
+
+/// 探测平台能力并结合用户偏好生成打开计划。
+PlaybackOpenPlan PlayerCore::buildOpenPlan(const MediaInfo& info, platform::PlatformCapabilities& platform_capabilities) {
+    platform_capabilities = platform::PlatformCapabilitiesProbe::detect();
     PlaybackPreferences preferences{};
     preferences.prefer_hardware_decode = preferHardwareDecode();
     preferences.preferred_renderer = preferredRenderer();
@@ -131,136 +120,14 @@ bool PlayerCore::open(const std::string& filename) {
     }
     PlaybackOpenRequest open_request{};
     open_request.media_info = info;
-    open_request.video_codec_name = video_codec_name;
+    open_request.video_codec_name = demuxer_->videoCodecName();
     open_request.preferences = preferences;
     open_request.platform_capabilities = platform_capabilities;
-    const PlaybackOpenPlan open_plan = PlaybackStrategy::buildOpenPlan(open_request);
-    startup_platform_ = platform::platformKindName(platform_capabilities.platform);
-    startup_renderer_capabilities_ = rendererSupportToString(platform_capabilities.renderer_support);
-    startup_decoder_capabilities_ = decoderSupportToString(platform_capabilities.decoder_support);
-    startup_renderer_compiled_set_ = rendererAvailabilitySetToString(platform_capabilities.renderer_support, false);
-    startup_renderer_runtime_set_ = rendererAvailabilitySetToString(platform_capabilities.renderer_support, true);
-    startup_decoder_compiled_set_ = decoderAvailabilitySetToString(platform_capabilities.decoder_support, false);
-    startup_decoder_runtime_set_ = decoderAvailabilitySetToString(platform_capabilities.decoder_support, true);
-    startup_renderer_candidates_ = rendererOrderToString(open_plan.renderer_candidates);
-    startup_decoder_candidates_ = backendOrderToString(open_plan.video_decoder_candidates);
-    startup_renderer_plan_reason_ = open_plan.renderer_plan_reason;
-    startup_decoder_plan_reason_ = open_plan.decoder_plan_reason;
-    startup_selected_renderer_ = "None";
-    startup_selected_decoder_ = "Unknown";
-    startup_renderer_fallback_reason_ = "none";
-    startup_decoder_fallback_reason_ = "none";
-    LOG_INFO("Startup strategy capabilities: platform=" << startup_platform_
-             << " renderer_support=[" << startup_renderer_capabilities_ << "]"
-             << " decoder_support=[" << startup_decoder_capabilities_ << "]");
-    LOG_INFO("Startup strategy availability sets: renderer_compiled=[" << startup_renderer_compiled_set_
-             << "] renderer_runtime=[" << startup_renderer_runtime_set_
-             << "] decoder_compiled=[" << startup_decoder_compiled_set_
-             << "] decoder_runtime=[" << startup_decoder_runtime_set_ << "]");
-    LOG_INFO("Startup strategy plan: renderer_candidates=[" << startup_renderer_candidates_
-             << "] decoder_candidates=[" << startup_decoder_candidates_
-             << "] renderer_reason=" << open_plan.renderer_plan_reason
-             << " decoder_reason=" << open_plan.decoder_plan_reason);
-    rebuildChapterPoints();
-    if (has_video_stream) {
-        if (open_plan.renderer_candidates.empty()) {
-            startup_renderer_fallback_reason_ = "no-renderer-candidates";
-            return fail_open(ErrorCode::DisplayInitFailed,
-                             "failed to initialize video renderer",
-                             "open renderer candidates empty");
-        }
-        render::VideoRendererConfig renderer_config{};
-        renderer_config.width = info.width;
-        renderer_config.height = info.height;
-        renderer_config.title = "Video Player";
-        bool renderer_initialized = false;
-        bool renderer_fallback_triggered = false;
-        for (render::VideoRendererType type : open_plan.renderer_candidates) {
-            if (!render::RendererFactory::isSupported(type, platform_capabilities)) {
-                LOG_WARNING("Renderer candidate unsupported at runtime: " << render::RendererFactory::rendererName(type));
-                renderer_fallback_triggered = true;
-                continue;
-            }
-            video_renderer_ = render::RendererFactory::create(type);
-            if (!video_renderer_) {
-                LOG_WARNING("Renderer candidate creation failed: " << render::RendererFactory::rendererName(type));
-                renderer_fallback_triggered = true;
-                continue;
-            }
-            if (!video_renderer_->init(renderer_config)) {
-                LOG_WARNING("Renderer candidate init failed: " << render::RendererFactory::rendererName(type));
-                video_renderer_.reset();
-                renderer_fallback_triggered = true;
-                continue;
-            }
-            startup_selected_renderer_ = render::RendererFactory::rendererName(type);
-            renderer_initialized = true;
-            break;
-        }
-        if (!renderer_initialized) {
-            startup_renderer_fallback_reason_ = "all-renderer-candidates-failed";
-            return fail_open(ErrorCode::DisplayInitFailed,
-                             "failed to initialize video renderer",
-                             "open renderer failed");
-        }
-        if (renderer_fallback_triggered) {
-            startup_renderer_fallback_reason_ = "fallback-after-renderer-failure";
-        }
-        playback_input_source_ = dynamic_cast<input::IPlaybackInputSource*>(video_renderer_.get());
-        render_overlay_sink_ = dynamic_cast<render::IRenderOverlaySink*>(video_renderer_.get());
-        if (!playback_input_source_) {
-            LOG_WARNING("Selected renderer does not implement playback input source: " << startup_selected_renderer_);
-        }
-        if (!render_overlay_sink_) {
-            LOG_WARNING("Selected renderer does not implement overlay sink: " << startup_selected_renderer_);
-        }
-        if (playback_input_source_) {
-            playback_input_source_->setHotkeyManager(hotkey_manager_);
-        }
-        event_thread_id_ = std::this_thread::get_id();
-        event_thread_violation_logged_.store(false);
-        updateSubtitleTrackOverlayState();
-    } else {
-        startup_selected_renderer_ = "None";
-        startup_renderer_fallback_reason_ = "no-video-stream";
-    }
-    const bool disable_audio_output = platform::envFlagEnabled("MVP_DISABLE_AUDIO_OUTPUT");
-    audio_device_open_attempted_ = false;
-    audio_init_latency_ms_ = 0;
-    audio_init_strategy_ = has_audio_stream ? "not-started" : "no-audio-stream";
-    audio_init_detail_.clear();
+    return PlaybackStrategy::buildOpenPlan(open_request);
+}
 
-    // Audio output is optional when video playback can continue independently.
-    if (has_audio_stream && !disable_audio_output) {
-        audio_player_ = std::make_unique<AudioPlayer>();
-        const AudioInitReport audio_init = audio_player_->init(info.sample_rate, info.channels);
-        audio_device_open_attempted_ = audio_init.device_open_attempted;
-        audio_init_latency_ms_ = audio_init.elapsed_ms;
-        audio_init_strategy_ = audio_init.strategy;
-        audio_init_detail_ = audio_init.detail;
-        if (!audio_init.initialized) {
-            if (!has_video_stream) {
-                audio_player_.reset();
-                return fail_open(ErrorCode::AudioInitFailed, "failed to initialize audio", "open audio init failed");
-            }
-            LOG_WARNING("Audio output init failed, continuing with video-only playback"
-                        << " strategy=" << audio_init_strategy_
-                        << " elapsed_ms=" << audio_init_latency_ms_
-                        << " device_open_attempted=" << (audio_device_open_attempted_ ? "true" : "false")
-                        << " detail=" << audio_init_detail_);
-            audio_player_.reset();
-        }
-    } else if (has_audio_stream && disable_audio_output) {
-        audio_init_strategy_ = "disabled-by-env";
-        audio_init_detail_ = "MVP_DISABLE_AUDIO_OUTPUT=1";
-        LOG_INFO("Audio output disabled by MVP_DISABLE_AUDIO_OUTPUT, continuing with video-only playback");
-    }
-
-    // Decoder init is required for playback; fail fast if it cannot be set up.
-    if (!initDecoders(open_plan)) {
-        return fail_open(ErrorCode::DecoderInitFailed, "failed to initialize decoders", "open decoder init failed");
-    }
-
+/// 打开成功后的收尾：建队列、复位会话状态、重新应用音量/倍速、选择主时钟并切到 Ready。
+void PlayerCore::finishOpen(const MediaInfo& info, bool has_video_stream, bool has_audio_stream) {
     configureFrameQueues(info);
 
     // Create packet queues only for streams we can actually decode/output.
@@ -312,7 +179,190 @@ bool PlayerCore::open(const std::string& filename) {
     setEndedReason(EndedReason::None, "open ready");
     publishPlaybackStateFromInternalState("open ready");
     resetDiagnostics();
-    return true;
+}
+
+/// 注册媒体附件字体，并按偏好或策略选择初始内嵌字幕轨。
+void PlayerCore::selectInitialSubtitleTrack() {
+    const subtitle::SubtitleFontRegistrationSummary attachment_font_summary =
+        subtitle::ensureMediaAttachmentFontsRegistered(current_media_source_path_, demuxer_->getFormatContext());
+    LOG_INFO("Subtitle attachment font session: media=" << current_media_source_path_
+             << ", attachment_streams=" << attachment_font_summary.discovered_attachment_stream_count
+             << ", extracted=" << attachment_font_summary.extracted_file_count
+             << ", registered=" << attachment_font_summary.registered_file_count
+             << ", invalid=" << attachment_font_summary.invalid_attachment_stream_count
+             << ", cache="
+             << (attachment_font_summary.extraction_cache_path.empty()
+                     ? std::string("none")
+                     : attachment_font_summary.extraction_cache_path));
+    const std::vector<subtitle::EmbeddedSubtitleTrackInfo> embedded_tracks =
+        subtitle::listEmbeddedSubtitleTracks(current_media_source_path_);
+    {
+        std::lock_guard<std::mutex> lock(subtitle_mutex_);
+        embedded_subtitle_tracks_ = embedded_tracks;
+        embedded_subtitle_selected_stream_index_ = -1;
+    }
+    clearEmbeddedSubtitles();
+    int target_embedded_stream = -1;
+    subtitle::EmbeddedSubtitleSelectionPolicy embedded_policy{};
+    {
+        std::lock_guard<std::mutex> lock(subtitle_mutex_);
+        embedded_policy = embedded_subtitle_selection_policy_;
+    }
+    if (preferred_embedded_subtitle_stream_index_ >= 0) {
+        const auto preferred_it = std::find_if(embedded_tracks.begin(),
+                                               embedded_tracks.end(),
+                                               [this](const subtitle::EmbeddedSubtitleTrackInfo& track) {
+                                                   return track.stream_index == preferred_embedded_subtitle_stream_index_ &&
+                                                          track.supported_codec;
+                                               });
+        if (preferred_it != embedded_tracks.end()) {
+            target_embedded_stream = preferred_embedded_subtitle_stream_index_;
+        } else {
+            LOG_WARNING("Preferred embedded subtitle stream is unavailable: stream_index="
+                        << preferred_embedded_subtitle_stream_index_);
+        }
+    }
+    if (target_embedded_stream < 0) {
+        target_embedded_stream = subtitle::selectBestEmbeddedSubtitleStream(embedded_tracks, embedded_policy);
+    }
+    if (target_embedded_stream >= 0 && !selectEmbeddedSubtitleStream(target_embedded_stream)) {
+        LOG_WARNING("Failed to load selected embedded subtitle stream: stream_index=" << target_embedded_stream);
+    }
+}
+
+/// 记录启动阶段的平台能力与渲染/解码候选计划，供诊断快照读取。
+void PlayerCore::recordStartupPlan(const platform::PlatformCapabilities& platform_capabilities,
+                                   const PlaybackOpenPlan& open_plan) {
+    startup_platform_ = platform::platformKindName(platform_capabilities.platform);
+    startup_renderer_capabilities_ = rendererSupportToString(platform_capabilities.renderer_support);
+    startup_decoder_capabilities_ = decoderSupportToString(platform_capabilities.decoder_support);
+    startup_renderer_compiled_set_ = rendererAvailabilitySetToString(platform_capabilities.renderer_support, false);
+    startup_renderer_runtime_set_ = rendererAvailabilitySetToString(platform_capabilities.renderer_support, true);
+    startup_decoder_compiled_set_ = decoderAvailabilitySetToString(platform_capabilities.decoder_support, false);
+    startup_decoder_runtime_set_ = decoderAvailabilitySetToString(platform_capabilities.decoder_support, true);
+    startup_renderer_candidates_ = rendererOrderToString(open_plan.renderer_candidates);
+    startup_decoder_candidates_ = backendOrderToString(open_plan.video_decoder_candidates);
+    startup_renderer_plan_reason_ = open_plan.renderer_plan_reason;
+    startup_decoder_plan_reason_ = open_plan.decoder_plan_reason;
+    startup_selected_renderer_ = "None";
+    startup_selected_decoder_ = "Unknown";
+    startup_renderer_fallback_reason_ = "none";
+    startup_decoder_fallback_reason_ = "none";
+    LOG_INFO("Startup strategy capabilities: platform=" << startup_platform_
+             << " renderer_support=[" << startup_renderer_capabilities_ << "]"
+             << " decoder_support=[" << startup_decoder_capabilities_ << "]");
+    LOG_INFO("Startup strategy availability sets: renderer_compiled=[" << startup_renderer_compiled_set_
+             << "] renderer_runtime=[" << startup_renderer_runtime_set_
+             << "] decoder_compiled=[" << startup_decoder_compiled_set_
+             << "] decoder_runtime=[" << startup_decoder_runtime_set_ << "]");
+    LOG_INFO("Startup strategy plan: renderer_candidates=[" << startup_renderer_candidates_
+             << "] decoder_candidates=[" << startup_decoder_candidates_
+             << "] renderer_reason=" << open_plan.renderer_plan_reason
+             << " decoder_reason=" << open_plan.decoder_plan_reason);
+}
+
+/// 按候选顺序初始化视频渲染器，并绑定输入源与叠加层接口；失败时返回 open 需要上报的错误。
+PlayerCore::OpenStepFailure PlayerCore::initVideoRenderer(const MediaInfo& info,
+                                                          const PlaybackOpenPlan& open_plan,
+                                                          const platform::PlatformCapabilities& platform_capabilities) {
+    if (open_plan.renderer_candidates.empty()) {
+        startup_renderer_fallback_reason_ = "no-renderer-candidates";
+        return {true,
+                ErrorCode::DisplayInitFailed,
+                "failed to initialize video renderer",
+                "open renderer candidates empty"};
+    }
+    render::VideoRendererConfig renderer_config{};
+    renderer_config.width = info.width;
+    renderer_config.height = info.height;
+    renderer_config.title = "Video Player";
+    bool renderer_initialized = false;
+    bool renderer_fallback_triggered = false;
+    for (render::VideoRendererType type : open_plan.renderer_candidates) {
+        if (!render::RendererFactory::isSupported(type, platform_capabilities)) {
+            LOG_WARNING("Renderer candidate unsupported at runtime: " << render::RendererFactory::rendererName(type));
+            renderer_fallback_triggered = true;
+            continue;
+        }
+        video_renderer_ = render::RendererFactory::create(type);
+        if (!video_renderer_) {
+            LOG_WARNING("Renderer candidate creation failed: " << render::RendererFactory::rendererName(type));
+            renderer_fallback_triggered = true;
+            continue;
+        }
+        if (!video_renderer_->init(renderer_config)) {
+            LOG_WARNING("Renderer candidate init failed: " << render::RendererFactory::rendererName(type));
+            video_renderer_.reset();
+            renderer_fallback_triggered = true;
+            continue;
+        }
+        startup_selected_renderer_ = render::RendererFactory::rendererName(type);
+        renderer_initialized = true;
+        break;
+    }
+    if (!renderer_initialized) {
+        startup_renderer_fallback_reason_ = "all-renderer-candidates-failed";
+        return {true,
+                ErrorCode::DisplayInitFailed,
+                "failed to initialize video renderer",
+                "open renderer failed"};
+    }
+    if (renderer_fallback_triggered) {
+        startup_renderer_fallback_reason_ = "fallback-after-renderer-failure";
+    }
+    playback_input_source_ = dynamic_cast<input::IPlaybackInputSource*>(video_renderer_.get());
+    render_overlay_sink_ = dynamic_cast<render::IRenderOverlaySink*>(video_renderer_.get());
+    if (!playback_input_source_) {
+        LOG_WARNING("Selected renderer does not implement playback input source: " << startup_selected_renderer_);
+    }
+    if (!render_overlay_sink_) {
+        LOG_WARNING("Selected renderer does not implement overlay sink: " << startup_selected_renderer_);
+    }
+    if (playback_input_source_) {
+        playback_input_source_->setHotkeyManager(hotkey_manager_);
+    }
+    event_thread_id_ = std::this_thread::get_id();
+    event_thread_violation_logged_.store(false);
+    updateSubtitleTrackOverlayState();
+    return {};
+}
+
+/// 初始化音频输出；有视频时音频失败可降级为纯视频，纯音频时失败则返回 open 需要上报的错误。
+PlayerCore::OpenStepFailure PlayerCore::initAudioOutput(const MediaInfo& info,
+                                                        bool has_video_stream,
+                                                        bool has_audio_stream) {
+    const bool disable_audio_output = platform::envFlagEnabled("MVP_DISABLE_AUDIO_OUTPUT");
+    audio_device_open_attempted_ = false;
+    audio_init_latency_ms_ = 0;
+    audio_init_strategy_ = has_audio_stream ? "not-started" : "no-audio-stream";
+    audio_init_detail_.clear();
+
+    // Audio output is optional when video playback can continue independently.
+    if (has_audio_stream && !disable_audio_output) {
+        audio_player_ = std::make_unique<AudioPlayer>();
+        const AudioInitReport audio_init = audio_player_->init(info.sample_rate, info.channels);
+        audio_device_open_attempted_ = audio_init.device_open_attempted;
+        audio_init_latency_ms_ = audio_init.elapsed_ms;
+        audio_init_strategy_ = audio_init.strategy;
+        audio_init_detail_ = audio_init.detail;
+        if (!audio_init.initialized) {
+            if (!has_video_stream) {
+                audio_player_.reset();
+                return {true, ErrorCode::AudioInitFailed, "failed to initialize audio", "open audio init failed"};
+            }
+            LOG_WARNING("Audio output init failed, continuing with video-only playback"
+                        << " strategy=" << audio_init_strategy_
+                        << " elapsed_ms=" << audio_init_latency_ms_
+                        << " device_open_attempted=" << (audio_device_open_attempted_ ? "true" : "false")
+                        << " detail=" << audio_init_detail_);
+            audio_player_.reset();
+        }
+    } else if (has_audio_stream && disable_audio_output) {
+        audio_init_strategy_ = "disabled-by-env";
+        audio_init_detail_ = "MVP_DISABLE_AUDIO_OUTPUT=1";
+        LOG_INFO("Audio output disabled by MVP_DISABLE_AUDIO_OUTPUT, continuing with video-only playback");
+    }
+    return {};
 }
 
 /// 停止全链路线程，并释放解码、渲染、字幕和截图缓存资源。
@@ -454,12 +504,21 @@ void PlayerCore::seek(double timestamp) {
     }
     const bool was_playing = snapshot.run_state == RunState::Running;
     const bool demux_was_running = demux_worker_.isRunning();
+    // The demux thread exits on EOF while playback continues, so its liveness cannot decide the restart.
+    const bool restart_demux =
+        was_playing || snapshot.run_state == RunState::Paused || demux_was_running;
+    LOG_INFO("[播放核心][seek] 解复用重启判定；目标=" << timestamp << "s；运行态="
+             << (was_playing ? "播放中" : (snapshot.run_state == RunState::Paused ? "暂停" : "其他"))
+             << "；EOF=" << (snapshot.eof_reached ? "是" : "否")
+             << "；解复用线程存活=" << (demux_was_running ? "是" : "否")
+             << "；结果=" << (restart_demux ? "重启" : "跳过")
+             << (restart_demux ? "" : "；原因=未处于播放或暂停"));
     const TimelineSerial pending_seek_serial = allocateNextTimelineSerial("seek requested");
     setPendingSeekSerial(pending_seek_serial, "seek requested");
     transitionPipelinePhase(PipelinePhase::Seeking, "seek requested");
     setEofReached(false, "seek requested");
     const bool seek_ok =
-        applySeekSideEffects(timestamp, was_playing, demux_was_running, pending_seek_serial, "seek requested");
+        applySeekSideEffects(timestamp, was_playing, restart_demux, pending_seek_serial, "seek requested");
     publishPlaybackStateFromInternalState(seek_ok ? "seek completed" : "seek failed");
 }
 
@@ -724,17 +783,24 @@ void PlayerCore::applyStopCompletionSideEffects(const char* reason, bool rewind_
 
 bool PlayerCore::applySeekSideEffects(double timestamp,
                                       bool was_playing,
-                                      bool demux_was_running,
+                                      bool restart_demux,
                                       TimelineSerial pending_seek_serial,
                                       const char* reason) {
     if (was_playing) {
         scheduler_.pause();
     }
-    if (demux_was_running) {
+    if (demux_worker_.isRunning()) {
         stopDemuxThread();
     }
     transitionPipelinePhase(PipelinePhase::Flushing, "seek flushing");
     flushPipelines();
+    // A decoder waiting on the codec lock must not see the old EOF and drain the freshly flushed codec.
+    if (video_packet_queue_) {
+        video_packet_queue_->setEof(false);
+    }
+    if (audio_packet_queue_) {
+        audio_packet_queue_->setEof(false);
+    }
     const bool seek_ok = demuxer_->seek(timestamp);
     {
         std::scoped_lock codec_lock(video_codec_mutex_, audio_codec_mutex_);
@@ -755,11 +821,12 @@ bool PlayerCore::applySeekSideEffects(double timestamp,
     updateSubtitleOverlay(timestamp);
     emitPositionChanged(timestamp);
     if (seek_ok) {
+        armSeekDrop(timestamp, pending_seek_serial);
         activateTimelineSerial(pending_seek_serial, "seek completed");
     } else {
         clearPendingSeekSerial("seek failed");
     }
-    if (demux_was_running) {
+    if (restart_demux) {
         startDemuxThread();
     }
     if (was_playing) {
@@ -768,7 +835,7 @@ bool PlayerCore::applySeekSideEffects(double timestamp,
         }
         scheduler_.resume();
     }
-    transitionPipelinePhase(demux_was_running ? PipelinePhase::Normal : PipelinePhase::Idle,
+    transitionPipelinePhase(restart_demux ? PipelinePhase::Normal : PipelinePhase::Idle,
                             seek_ok ? "seek completed" : "seek failed");
     LOG_INFO("PlayerCore applied seek side effects"
              << " reason=" << (reason ? reason : "unspecified")
@@ -965,6 +1032,11 @@ bool PlayerCore::renderFrame(VideoFrame&& frame) {
         }
     }
 
+    if (frame.is_seek_preview) {
+        counters_.render_frames.fetch_add(1);
+        emitFrameRendered();
+        return true;
+    }
     clock_.setVideoClock(frame.pts);
     counters_.render_frames.fetch_add(1);
     // When audio is not the master clock, drive position from video PTS.

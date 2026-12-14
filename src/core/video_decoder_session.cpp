@@ -190,27 +190,20 @@ bool VideoDecoderSession::open(const VideoDecoderOpenRequest& request, VideoDeco
         return false;
     }
 
-    auto configure_video_codec_ctx = [&](AVCodecContext* ctx, decoder::DecoderBackend backend) -> bool {
+    auto configure_video_codec_ctx = [&](AVCodecContext* ctx) -> bool {
         if (!ctx || avcodec_parameters_to_context(ctx, video_params) < 0) {
             return false;
         }
 
-        if (backend == decoder::DecoderBackend::Software) {
-            // Keep software video decode conservative first; current scheduler model
-            // must prove it can stably produce frames before re-enabling aggressive threading.
-            ctx->thread_count = 1;
-            ctx->thread_type = 0;
-        } else {
-            int thread_type = 0;
-            if ((codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) != 0) {
-                thread_type |= FF_THREAD_SLICE;
-            }
-            if ((codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) != 0) {
-                thread_type |= FF_THREAD_FRAME;
-            }
-            ctx->thread_count = 0;  // auto
-            ctx->thread_type = thread_type;
+        int thread_type = 0;
+        if ((codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) != 0) {
+            thread_type |= FF_THREAD_SLICE;
         }
+        if ((codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) != 0) {
+            thread_type |= FF_THREAD_FRAME;
+        }
+        ctx->thread_count = 0;  // auto
+        ctx->thread_type = thread_type;
         ctx->pkt_timebase = info.video_time_base;
         ctx->flags2 |= AV_CODEC_FLAG2_FAST;
         return true;
@@ -234,7 +227,7 @@ bool VideoDecoderSession::open(const VideoDecoderOpenRequest& request, VideoDeco
     auto try_open_video_decoder_with_backend = [&](decoder::DecoderBackend backend) -> bool {
         video_codec_ctx_.reset();
         video_codec_ctx_.reset(avcodec_alloc_context3(codec));
-        if (!video_codec_ctx_ || !configure_video_codec_ctx(video_codec_ctx_.get(), backend)) {
+        if (!video_codec_ctx_ || !configure_video_codec_ctx(video_codec_ctx_.get())) {
             return false;
         }
 

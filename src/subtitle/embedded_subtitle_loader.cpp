@@ -1,4 +1,5 @@
 ﻿#include "subtitle/embedded_subtitle_loader.h"
+#include "platform/ascii_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -65,12 +66,7 @@ std::string codecName(AVCodecID codec_id) {
     return descriptor && descriptor->name ? std::string(descriptor->name) : std::string("unknown");
 }
 
-std::string toLowerAscii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
+using platform::toLowerAscii;
 
 std::string normalizeLanguageTag(std::string value) {
     std::string normalized = toLowerAscii(std::move(value));

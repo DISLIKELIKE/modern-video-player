@@ -15,7 +15,7 @@
 | `setPreferHardwareDecode` / `videoDecoderBackend` | 解码后端策略 |
 | `videoRendererBackendName` | 当前渲染后端名称 |
 | `setExternalSubtitles` / `selectEmbeddedSubtitleStream` | 字幕源选择 |
-| `pumpEvents` | 消费渲染器输入源请求 |
+| `pumpEvents` | 从渲染器输入源逐条取出命令并执行 |
 | `getInfo` / `getDiagnosticsSnapshot` | 播放信息和运行诊断 |
 
 ## 持有关系
@@ -59,7 +59,7 @@ flowchart LR
 ## 关键约束
 
 - `Scheduler` 通过回调进入 `PlayerCore` 的解码和渲染函数，核心对象必须比 worker 线程存活更久。
-- `pumpEvents()` 从渲染器的 `IPlaybackInputSource` 消费暂停、seek、章节、音量、倍速、延迟、字幕轨道、AB 循环、截图、逐帧、打开文件和退出请求。
+- `pumpEvents()` 循环调用 `IPlaybackInputSource::pollCommand`，按入队顺序交给 `applyPlaybackCommand` 执行暂停、seek、章节、音量、倍速、延迟、字幕轨道、AB 循环、截图、逐帧、打开文件等命令；退出仍通过 `shouldQuit()` 判断。
 - EOF 判定依赖 demux EOF、队列清空和音频缓冲耗尽等条件。
 
 ## 注意点

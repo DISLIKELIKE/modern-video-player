@@ -20,10 +20,11 @@ Status: Implemented Baseline
 - Does not own subtitle/overlay state command semantics.
 
 ### 2.2 `input::IPlaybackInputSource`
-- Owns event pumping and command request consumption:
+- Owns event pumping and command delivery:
   - `handleEvents/shouldQuit`
-  - input command consume methods (seek, volume, speed, subtitle toggle, AB repeat, chapter, playlist/file request)
+  - `pollCommand(PlaybackCommand&)` pops queued commands in arrival order (updated 2026-12-10; replaced the 22 per-action `consume*Request` methods)
   - `setHotkeyManager`
+- Key-to-command translation is shared via `input::KeyActionMapper`; commands are buffered in `input::PlaybackCommandQueue`.
 - Implemented by renderer backends that host SDL event surfaces.
 
 ### 2.3 `render::IRenderOverlaySink`
@@ -39,7 +40,7 @@ Status: Implemented Baseline
 2. `PlayerCore` cross-casts selected renderer to:
    - `IPlaybackInputSource`
    - `IRenderOverlaySink`
-3. `pumpEvents()` consumes input requests only through `IPlaybackInputSource`.
+3. `pumpEvents()` drains input commands only through `IPlaybackInputSource::pollCommand`.
 4. Subtitle/overlay update path emits state only through `IRenderOverlaySink`.
 
 ## 4. Thread-Affinity Contract

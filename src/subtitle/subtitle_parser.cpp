@@ -1,4 +1,5 @@
 ﻿#include "subtitle/subtitle_parser.h"
+#include "platform/ascii_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -161,12 +162,7 @@ bool operator!=(const SubtitleItem& lhs, const SubtitleItem& rhs) {
 
 namespace {
 
-std::string toLowerAscii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
+using platform::toLowerAscii;
 
 std::string extractExtension(std::string extension_or_path) {
     if (extension_or_path.empty()) {

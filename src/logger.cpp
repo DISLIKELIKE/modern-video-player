@@ -3,6 +3,8 @@
 #else
 #include "../include/logger.h"
 #endif
+#include "platform/ascii_text.h"
+#include "platform/env.h"
 
 #include <algorithm>
 #include <array>
@@ -147,13 +149,7 @@ std::string trimCopy(std::string_view view) {
     return std::string(view.substr(start, end - start));
 }
 
-/// 将字符串转小写，便于做不区分大小写的配置解析。
-std::string toLower(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
+using platform::toLowerAscii;
 
 /// 解析无符号整数文本；非法输入返回空。
 std::optional<size_t> parseUnsigned(const std::string& text) {
@@ -173,7 +169,7 @@ std::optional<size_t> parseUnsigned(const std::string& text) {
 }
 
 std::optional<bool> parseBoolEnvValue(const std::string& text) {
-    const std::string normalized = toLower(trimCopy(text));
+    const std::string normalized = toLowerAscii(trimCopy(text));
     if (normalized == "1" || normalized == "true" || normalized == "yes" || normalized == "on") {
         return true;
     }
@@ -183,28 +179,7 @@ std::optional<bool> parseBoolEnvValue(const std::string& text) {
     return std::nullopt;
 }
 
-/// Read an environment variable without deprecated CRT APIs on Windows.
-std::optional<std::string> readEnvVar(const char* key) {
-    if (!key || key[0] == '\0') {
-        return std::nullopt;
-    }
-#if defined(_WIN32)
-    char* value = nullptr;
-    size_t length = 0;
-    if (_dupenv_s(&value, &length, key) != 0 || !value) {
-        return std::nullopt;
-    }
-    std::string copy(value);
-    std::free(value);
-    return copy;
-#else
-    const char* value = std::getenv(key);
-    if (!value) {
-        return std::nullopt;
-    }
-    return std::string(value);
-#endif
-}
+using platform::readEnvVar;
 
 /// 在记录告警的同时把配置值裁剪到允许范围内。
 size_t clampWithWarning(size_t value,
@@ -295,7 +270,7 @@ void applyEnvOverrides(LoggingConfig& config, std::vector<ConfigNote>& notes) {
         notes.push_back({LogSeverity::Info, "MVP_LOG_DIR override applied"});
     }
     if (auto level = readEnvVar("MVP_LOG_LEVEL")) {
-        config.min_severity = parseLogLevel(toLower(trimCopy(*level)), notes);
+        config.min_severity = parseLogLevel(toLowerAscii(trimCopy(*level)), notes);
         notes.push_back({LogSeverity::Info, "MVP_LOG_LEVEL override applied"});
     }
     if (auto size_mb = readEnvVar("MVP_LOG_MAX_FILE_MB")) {
@@ -347,7 +322,7 @@ ConfigResult loadLoggingConfig() {
                     result.notes.push_back({LogSeverity::Warning, "Ignoring malformed line in logging.conf: " + trimmed});
                     continue;
                 }
-                std::string key = toLower(trimCopy(trimmed.substr(0, delimiter)));
+                std::string key = toLowerAscii(trimCopy(trimmed.substr(0, delimiter)));
                 std::string value = trimCopy(trimmed.substr(delimiter + 1));
 
                 if (key == "log_dir") {
@@ -373,7 +348,7 @@ ConfigResult loadLoggingConfig() {
                         result.notes.push_back({LogSeverity::Warning, "Invalid max_files value"});
                     }
                 } else if (key == "log_level") {
-                    result.config.min_severity = parseLogLevel(toLower(value), result.notes);
+                    result.config.min_severity = parseLogLevel(toLowerAscii(value), result.notes);
                 } else {
                     result.notes.push_back({LogSeverity::Warning, "Unknown logging key '" + key + "'"});
                 }

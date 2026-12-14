@@ -13,7 +13,7 @@
 | `init` / `close` | 创建或释放 `Display` |
 | `renderFrame` / `present` / `clear` | 委托给 SDL display 渲染 |
 | `supportsDirectFrameFormat` | 判断可直接处理的像素格式 |
-| `handleEvents` / `consume*Request` | 透传 `Display` 的输入请求 |
+| `handleEvents` / `pollCommand` | 透传 `Display` 的输入命令 |
 | `setOverlayState` / `setSubtitleText` | 控制栏和文本字幕 |
 | `getDiagnostics` / `resetDiagnostics` | 暴露帧拷贝统计 |
 

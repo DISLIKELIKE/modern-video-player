@@ -25,6 +25,8 @@ extern "C" {
 #include <vector>
 
 #include "input/hotkey_manager.h"
+#include "input/key_action_mapper.h"
+#include "input/playback_command.h"
 #include "platform/sdl_subsystem.h"
 
 namespace vp {
@@ -50,26 +52,7 @@ public:
 
     void handleEvents();
     bool shouldQuit() const { return should_quit_.load(); }
-    bool consumeTogglePauseRequest();
-    bool consumeSeekRequest(double& normalized_position);
-    bool consumeSeekDeltaRequest(double& delta_seconds);
-    bool consumeVolumeChangeRequest(float& volume);
-    bool consumeSpeedChangeRequest(double& speed_delta);
-    bool consumeResetSpeedRequest();
-    bool consumeToggleSubtitleRequest();
-    bool consumeSetABRepeatStartRequest();
-    bool consumeSetABRepeatEndRequest();
-    bool consumeClearABRepeatRequest();
-    bool consumeScreenshotRequest();
-    bool consumeStepFrameBackwardRequest();
-    bool consumeStepFrameForwardRequest();
-    bool consumeSubtitleDelayChangeRequest(double& delta_seconds);
-    bool consumeAudioDelayChangeRequest(double& delta_seconds);
-    bool consumeNextChapterRequest();
-    bool consumePreviousChapterRequest();
-    bool consumeNextItemRequest();
-    bool consumePreviousItemRequest();
-    bool consumeOpenFileRequest(std::string& path);
+    bool pollCommand(input::PlaybackCommand& command);
     void setOverlayState(double position, double duration, float volume, bool paused);
     void setSubtitleText(const std::string& text);
     void setHotkeyManager(const input::HotkeyManager& hotkey_manager);
@@ -121,18 +104,33 @@ private:
         SDL_Rect volume_track;
     };
 
+    // Mouse drag preview shown by the render thread. Guarded by request_mutex_; init() resets it as a whole.
+    struct DragState {
+        float drag_volume{1.0f};
+        bool dragging_seek{false};
+        bool dragging_volume{false};
+        bool seek_preview_active{false};
+        double seek_preview_ratio{0.0};
+    };
+
     bool createRenderer();
     bool createTexture(int width, int height, AVPixelFormat format);
     bool ensureTextureForFrame(int width, int height, AVPixelFormat format);
     bool ensureRenderResources(const PendingVideoFrame& frame);
     bool updateTexture(const PendingVideoFrame& frame);
     bool copyFrameData(const AVFrame& frame, PendingVideoFrame& out);
+    static bool referenceFrame(const AVFrame& frame, PendingVideoFrame& out);
+    static size_t copyYuv420Planes(const AVFrame& frame, PendingVideoFrame& out);
+    static size_t copyNv12Planes(const AVFrame& frame, PendingVideoFrame& out);
     void renderLoop();
     void drawControls(int window_width, int window_height);
     void drawSubtitleOverlay(int window_width, int window_height);
     ControlLayout computeControlLayout(int window_width, int window_height) const;
     void updateSeekFromMouse(int mouse_x, bool commit);
     void updateVolumeFromMouse(int mouse_x);
+    void handleKeyDown(const SDL_KeyboardEvent& key_event);
+    void handleWindowEvent(const SDL_WindowEvent& window_event);
+    void handleMouseEvent(const SDL_Event& event);
 
     platform::SdlSubsystemGuard sdl_guard_;
     SDL_Window* window_{nullptr};
@@ -142,7 +140,6 @@ private:
     std::atomic<int> width_{0};
     std::atomic<int> height_{0};
     std::atomic<bool> should_quit_{false};
-    std::atomic<bool> toggle_pause_requested_{false};
     std::atomic<bool> fullscreen_{false};
     std::atomic<bool> minimized_{false};
     std::atomic<bool> renderer_reset_requested_{false};
@@ -168,37 +165,9 @@ private:
     bool pending_frame_ready_{false};
 
     std::mutex request_mutex_;
-    bool seek_requested_{false};
-    double seek_ratio_{0.0};
-    bool seek_delta_requested_{false};
-    double seek_delta_seconds_{0.0};
-    bool volume_change_requested_{false};
-    float requested_volume_{1.0f};
-    bool speed_change_requested_{false};
-    double speed_delta_{0.0};
-    bool speed_reset_requested_{false};
-    bool subtitle_toggle_requested_{false};
-    bool ab_repeat_start_requested_{false};
-    bool ab_repeat_end_requested_{false};
-    bool ab_repeat_clear_requested_{false};
-    bool screenshot_requested_{false};
-    bool step_frame_backward_requested_{false};
-    bool step_frame_forward_requested_{false};
-    bool subtitle_delay_change_requested_{false};
-    double subtitle_delay_delta_seconds_{0.0};
-    bool audio_delay_change_requested_{false};
-    double audio_delay_delta_seconds_{0.0};
-    bool next_chapter_requested_{false};
-    bool previous_chapter_requested_{false};
-    bool next_item_requested_{false};
-    bool previous_item_requested_{false};
-    bool open_file_requested_{false};
-    std::string open_file_path_;
-    float last_nonzero_volume_{1.0f};
-    bool dragging_seek_{false};
-    bool dragging_volume_{false};
-    bool seek_preview_active_{false};
-    double seek_preview_ratio_{0.0};
+    DragState drag_;
+    input::PlaybackCommandQueue commands_;
+    input::KeyActionMapper key_mapper_;
 
     std::atomic<double> overlay_position_{0.0};
     std::atomic<double> overlay_duration_{0.0};
@@ -206,7 +175,6 @@ private:
     std::atomic<bool> overlay_paused_{false};
     std::mutex subtitle_mutex_;
     std::string subtitle_text_;
-    input::HotkeyManager hotkey_manager_{};
     std::string preferred_renderer_driver_;
     mutable std::mutex renderer_info_mutex_;
     std::string active_renderer_driver_;

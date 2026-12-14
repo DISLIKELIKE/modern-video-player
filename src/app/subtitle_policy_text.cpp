@@ -1,4 +1,5 @@
 #include "app/subtitle_policy_text.h"
+#include "ascii_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -9,12 +10,7 @@ namespace vp::app {
 
 namespace {
 
-std::string toLowerAscii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
+using detail::toLowerAscii;
 
 // Shared by forced/SDH policies: both accept auto|prefer|avoid|only in the same order.
 template <typename Policy>

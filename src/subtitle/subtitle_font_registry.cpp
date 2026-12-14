@@ -1,4 +1,5 @@
 ﻿#include "subtitle/subtitle_font_registry.h"
+#include "platform/ascii_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -56,12 +57,7 @@ SubtitleFontRegistryState& registryState() {
     return state;
 }
 
-std::string toLowerAscii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
+using platform::toLowerAscii;
 
 std::string normalizePathKey(const std::string& path_value) {
     if (path_value.empty()) {

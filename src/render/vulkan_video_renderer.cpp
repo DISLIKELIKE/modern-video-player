@@ -44,6 +44,7 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#include "input/key_action_mapper.h"
 #include "logger.h"
 #include "platform/env.h"
 #include "platform/sdl_subsystem.h"
@@ -490,10 +491,10 @@ struct VulkanVideoRenderer::VulkanState {
     VkDeviceMemory frame_upload_staging_memory{VK_NULL_HANDLE};
     VkDeviceSize frame_upload_staging_size{0};
 
-    input::HotkeyManager hotkey_manager{};
-    std::mutex request_mutex;
-    bool open_file_requested{false};
-    std::string open_file_path;
+    input::PlaybackCommandQueue commands;
+    input::KeyActionMapper key_mapper;
+    // Event thread only; mirrors the player volume for volume-step keys.
+    float overlay_volume{1.0f};
 };
 
 namespace {
@@ -1332,11 +1333,9 @@ void VulkanVideoRenderer::close() {
 
     state_->sdl_guard = {};
 
-    {
-        std::lock_guard<std::mutex> lock(state_->request_mutex);
-        state_->open_file_requested = false;
-        state_->open_file_path.clear();
-    }
+    state_->commands.clear();
+    state_->key_mapper.resetVolumeMemory();
+    state_->overlay_volume = 1.0f;
     state_->should_quit = false;
     state_->fullscreen = false;
     state_->last_fullscreen_toggle_ms = 0;
@@ -1616,52 +1615,32 @@ void VulkanVideoRenderer::handleEvents() {
             }
             break;
         case SDL_DROPFILE:
-            if (event.drop.file) {
-                std::lock_guard<std::mutex> lock(state_->request_mutex);
-                state_->open_file_requested = true;
-                state_->open_file_path = event.drop.file;
-                SDL_free(event.drop.file);
-            }
+            input::pushDroppedFile(state_->commands, event.drop.file);
             break;
-        case SDL_KEYDOWN:
-            if (event.key.repeat == 0) {
-                if (event.key.keysym.sym == SDLK_ESCAPE) {
-                    if (state_->fullscreen && state_->window) {
-                        if (SDL_SetWindowFullscreen(state_->window, 0) == 0) {
-                            state_->fullscreen = false;
-                            state_->swapchain_recreate_requested = true;
-                        } else {
-                            LOG_WARNING("Vulkan fullscreen exit failed: " << SDL_GetError());
-                        }
-                    } else {
-                        state_->should_quit = true;
-                    }
-                } else if (event.key.keysym.sym == SDLK_RETURN ||
-                           event.key.keysym.sym == SDLK_KP_ENTER ||
-                           event.key.keysym.sym == SDLK_f ||
-                           event.key.keysym.scancode == SDL_SCANCODE_F) {
-                    toggle_fullscreen();
-                } else {
-                    const auto action = state_->hotkey_manager.actionForKey(event.key.keysym.sym);
-                    if (action && *action == input::PlayerAction::Quit) {
-                        state_->should_quit = true;
-                    }
+        case SDL_KEYDOWN: {
+            input::KeyPress key;
+            key.key_code = static_cast<int>(event.key.keysym.sym);
+            key.scancode = static_cast<int>(event.key.keysym.scancode);
+            key.ctrl = (event.key.keysym.mod & KMOD_CTRL) != 0;
+            const input::KeyPressResult result =
+                state_->key_mapper.handleKeyPress(key, state_->fullscreen, state_->overlay_volume);
+            if (result.window_effect == input::KeyWindowEffect::ToggleFullscreen) {
+                toggle_fullscreen();
+            } else if (result.window_effect == input::KeyWindowEffect::Quit) {
+                state_->should_quit = true;
+            }
+            if (result.command) {
+                if (result.command->type == input::PlaybackCommandType::SetVolume) {
+                    state_->overlay_volume = static_cast<float>(result.command->value);
                 }
+                state_->commands.push(*result.command);
             }
             break;
+        }
         case SDL_SYSWMEVENT:
-#if defined(_WIN32)
-            if (event.syswm.msg && event.syswm.msg->subsystem == SDL_SYSWM_WINDOWS) {
-                constexpr unsigned int kWmKeyDown = 0x0100;
-                constexpr unsigned int kWmSysKeyDown = 0x0104;
-                const unsigned int message = event.syswm.msg->msg.win.msg;
-                const uintptr_t key = static_cast<uintptr_t>(event.syswm.msg->msg.win.wParam);
-                if ((message == kWmKeyDown || message == kWmSysKeyDown) &&
-                    key == static_cast<uintptr_t>('F')) {
-                    toggle_fullscreen();
-                }
+            if (input::isWin32FullscreenKey(event)) {
+                toggle_fullscreen();
             }
-#endif
             break;
         default:
             break;
@@ -1673,126 +1652,26 @@ bool VulkanVideoRenderer::shouldQuit() const {
     return state_ ? state_->should_quit : false;
 }
 
-bool VulkanVideoRenderer::consumeTogglePauseRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeSeekRequest(double& normalized_position) {
-    (void)normalized_position;
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeSeekDeltaRequest(double& delta_seconds) {
-    (void)delta_seconds;
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeVolumeChangeRequest(float& volume) {
-    (void)volume;
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeSpeedChangeRequest(double& speed_delta) {
-    (void)speed_delta;
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeResetSpeedRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeToggleSubtitleRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeSetABRepeatStartRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeSetABRepeatEndRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeClearABRepeatRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeScreenshotRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeStepFrameBackwardRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeStepFrameForwardRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumePreviousSubtitleTrackRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeNextSubtitleTrackRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeSubtitleDelayChangeRequest(double& delta_seconds) {
-    (void)delta_seconds;
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeAudioDelayChangeRequest(double& delta_seconds) {
-    (void)delta_seconds;
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeNextChapterRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumePreviousChapterRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeNextItemRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumePreviousItemRequest() {
-    return false;
-}
-
-bool VulkanVideoRenderer::consumeOpenFileRequest(std::string& path) {
-    if (!state_) {
-        return false;
-    }
-
-    std::lock_guard<std::mutex> lock(state_->request_mutex);
-    if (!state_->open_file_requested) {
-        return false;
-    }
-
-    state_->open_file_requested = false;
-    path = std::move(state_->open_file_path);
-    state_->open_file_path.clear();
-    return !path.empty();
+bool VulkanVideoRenderer::pollCommand(input::PlaybackCommand& command) {
+    return state_ ? state_->commands.tryPop(command) : false;
 }
 
 void VulkanVideoRenderer::setOverlayState(double position, double duration, float volume, bool paused) {
     (void)position;
     (void)duration;
-    (void)volume;
     (void)paused;
+    if (state_) {
+        state_->overlay_volume = std::max(0.0f, std::min(1.0f, volume));
+        state_->key_mapper.noteVolume(state_->overlay_volume);
+    }
 }
-
 void VulkanVideoRenderer::setSubtitleText(const std::string& text) {
     (void)text;
 }
 
 void VulkanVideoRenderer::setHotkeyManager(const input::HotkeyManager& hotkey_manager) {
     if (state_) {
-        state_->hotkey_manager = hotkey_manager;
+        state_->key_mapper.setHotkeyManager(hotkey_manager);
     }
 }
 

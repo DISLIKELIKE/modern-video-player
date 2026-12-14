@@ -390,7 +390,7 @@ void Scheduler::pumpRenderOnce() {
         }
 
         bool drop_frame = false;
-        if (clock_ && shouldApplyClockSync(control)) {
+        if (clock_ && !frame.is_seek_preview && shouldApplyClockSync(control)) {
             while (running_.load() && !paused_.load()) {
                 const SchedulerControlSnapshot wait_control = getControlSnapshot();
                 if (!allowsRenderWork(wait_control)) {

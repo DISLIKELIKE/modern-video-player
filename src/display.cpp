@@ -1,4 +1,5 @@
 ﻿#include "display.h"
+#include "platform/ascii_text.h"
 
 #include <algorithm>
 #include <array>
@@ -29,10 +30,6 @@ constexpr int kControlGap = 14;
 constexpr int kBarHeight = 8;
 constexpr int kVolumeBarWidth = 96;
 constexpr int kMinProgressBarWidth = 80;
-constexpr float kVolumeStep = 0.05f;
-constexpr double kSeekStepSeconds = 5.0;
-constexpr double kSeekStepSecondsCtrl = 30.0;
-constexpr double kSpeedStep = 0.1;
 
 void updateMaxAtomic(std::atomic<uint64_t>& target, uint64_t value) {
     uint64_t current = target.load();
@@ -117,12 +114,20 @@ bool pointInRect(int x, int y, const SDL_Rect& rect) {
     return x >= rect.x && y >= rect.y && x < rect.x + rect.w && y < rect.y + rect.h;
 }
 
-std::string toLowerAscii(std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return text;
+// Copies rows into a tightly packed buffer; a negative stride means the source is stored bottom-up.
+void copyPlane(const uint8_t* src, int src_stride, int row_bytes, int rows, std::vector<uint8_t>& dst) {
+    dst.resize(static_cast<size_t>(row_bytes) * static_cast<size_t>(rows));
+    if (src_stride < 0) {
+        src += static_cast<ptrdiff_t>(src_stride) * (rows - 1);
+    }
+    for (int row = 0; row < rows; ++row) {
+        std::memcpy(dst.data() + static_cast<size_t>(row) * static_cast<size_t>(row_bytes),
+                    src + static_cast<ptrdiff_t>(row) * static_cast<ptrdiff_t>(src_stride),
+                    static_cast<size_t>(row_bytes));
+    }
 }
+
+using platform::toLowerAscii;
 
 using Glyph5x7 = std::array<uint8_t, 7>;
 
@@ -442,7 +447,6 @@ Display::Display()
     , width_(0)
     , height_(0)
     , should_quit_(false)
-    , toggle_pause_requested_(false)
     , fullscreen_(false)
     , minimized_(false)
     , renderer_reset_requested_(false)
@@ -453,35 +457,6 @@ Display::Display()
     , initialized_(false)
     , texture_width_(0)
     , texture_height_(0)
-    , seek_requested_(false)
-    , seek_ratio_(0.0)
-    , seek_delta_requested_(false)
-    , seek_delta_seconds_(0.0)
-    , volume_change_requested_(false)
-    , requested_volume_(1.0f)
-    , speed_change_requested_(false)
-    , speed_delta_(0.0)
-    , speed_reset_requested_(false)
-    , subtitle_toggle_requested_(false)
-    , ab_repeat_start_requested_(false)
-    , ab_repeat_end_requested_(false)
-    , ab_repeat_clear_requested_(false)
-    , screenshot_requested_(false)
-    , step_frame_backward_requested_(false)
-    , step_frame_forward_requested_(false)
-    , subtitle_delay_change_requested_(false)
-    , subtitle_delay_delta_seconds_(0.0)
-    , audio_delay_change_requested_(false)
-    , audio_delay_delta_seconds_(0.0)
-    , next_chapter_requested_(false)
-    , previous_chapter_requested_(false)
-    , next_item_requested_(false)
-    , previous_item_requested_(false)
-    , last_nonzero_volume_(1.0f)
-    , dragging_seek_(false)
-    , dragging_volume_(false)
-    , seek_preview_active_(false)
-    , seek_preview_ratio_(0.0)
     , overlay_position_(0.0)
     , overlay_duration_(0.0)
     , overlay_volume_(1.0f)
@@ -533,7 +508,6 @@ bool Display::init(int width, int height, const std::string& title) {
     
     initialized_ = true;
     should_quit_.store(false);
-    toggle_pause_requested_.store(false);
     minimized_.store(false);
     fullscreen_toggle_requested_.store(false);
     last_fullscreen_toggle_request_ms_.store(0);
@@ -546,36 +520,10 @@ bool Display::init(int width, int height, const std::string& title) {
     pending_frame_ready_ = false;
     {
         std::lock_guard<std::mutex> lock(request_mutex_);
-        seek_requested_ = false;
-        seek_ratio_ = 0.0;
-        seek_delta_requested_ = false;
-        seek_delta_seconds_ = 0.0;
-        volume_change_requested_ = false;
-        requested_volume_ = 1.0f;
-        speed_change_requested_ = false;
-        speed_delta_ = 0.0;
-        speed_reset_requested_ = false;
-        subtitle_toggle_requested_ = false;
-        ab_repeat_start_requested_ = false;
-        ab_repeat_end_requested_ = false;
-        ab_repeat_clear_requested_ = false;
-        screenshot_requested_ = false;
-        step_frame_backward_requested_ = false;
-        step_frame_forward_requested_ = false;
-        subtitle_delay_change_requested_ = false;
-        subtitle_delay_delta_seconds_ = 0.0;
-        audio_delay_change_requested_ = false;
-        audio_delay_delta_seconds_ = 0.0;
-        next_chapter_requested_ = false;
-        previous_chapter_requested_ = false;
-        next_item_requested_ = false;
-        previous_item_requested_ = false;
-        last_nonzero_volume_ = 1.0f;
-        dragging_seek_ = false;
-        dragging_volume_ = false;
-        seek_preview_active_ = false;
-        seek_preview_ratio_ = 0.0;
+        drag_ = DragState{};
     }
+    commands_.clear();
+    key_mapper_.resetVolumeMemory();
     resetFrameCopyStats();
 
     render_running_.store(true);
@@ -927,118 +875,23 @@ bool Display::copyFrameData(const AVFrame& frame, PendingVideoFrame& out) {
         return false;
     }
 
-    const int width = std::max(1, frame.width);
-    const int height = std::max(1, frame.height);
-    const int chroma_width = std::max(1, (width + 1) / 2);
-    const int chroma_height = std::max(1, (height + 1) / 2);
-
     out = PendingVideoFrame{};
-    out.width = width;
-    out.height = height;
+    out.width = std::max(1, frame.width);
+    out.height = std::max(1, frame.height);
     out.format = format;
 
     if (canReferenceFrameDirectly(frame, format)) {
-        AVFrame* frame_ref = av_frame_alloc();
-        if (!frame_ref) {
-            return false;
-        }
-        if (av_frame_ref(frame_ref, const_cast<AVFrame*>(&frame)) < 0) {
-            av_frame_free(&frame_ref);
-            return false;
-        }
-
-        out.frame_ref.reset(frame_ref);
-        out.y_pitch = frame_ref->linesize[0];
-        out.u_pitch = frame_ref->linesize[1];
-        out.v_pitch = (format == AV_PIX_FMT_YUV420P) ? frame_ref->linesize[2] : 0;
-        out.direct_reference = true;
-        out.valid = true;
-        return true;
+        return referenceFrame(frame, out);
     }
 
     const auto copy_start = std::chrono::steady_clock::now();
     size_t bytes_copied = 0;
-
     if (format == AV_PIX_FMT_YUV420P) {
-        const int src_y_stride = frame.linesize[0];
-        const int src_u_stride = frame.linesize[1];
-        const int src_v_stride = frame.linesize[2];
-        if (src_y_stride == 0 || src_u_stride == 0 || src_v_stride == 0) {
-            return false;
-        }
-
-        out.y_pitch = width;
-        out.u_pitch = chroma_width;
-        out.v_pitch = chroma_width;
-        out.y_plane.resize(static_cast<size_t>(out.y_pitch) * static_cast<size_t>(height));
-        out.u_plane.resize(static_cast<size_t>(out.u_pitch) * static_cast<size_t>(chroma_height));
-        out.v_plane.resize(static_cast<size_t>(out.v_pitch) * static_cast<size_t>(chroma_height));
-
-        const uint8_t* y_src = frame.data[0];
-        const uint8_t* u_src = frame.data[1];
-        const uint8_t* v_src = frame.data[2];
-        if (src_y_stride < 0) {
-            y_src += static_cast<ptrdiff_t>(src_y_stride) * (height - 1);
-        }
-        if (src_u_stride < 0) {
-            u_src += static_cast<ptrdiff_t>(src_u_stride) * (chroma_height - 1);
-        }
-        if (src_v_stride < 0) {
-            v_src += static_cast<ptrdiff_t>(src_v_stride) * (chroma_height - 1);
-        }
-
-        for (int row = 0; row < height; ++row) {
-            std::memcpy(out.y_plane.data() + static_cast<size_t>(row) * static_cast<size_t>(out.y_pitch),
-                        y_src + static_cast<ptrdiff_t>(row) * static_cast<ptrdiff_t>(src_y_stride),
-                        static_cast<size_t>(width));
-        }
-        for (int row = 0; row < chroma_height; ++row) {
-            std::memcpy(out.u_plane.data() + static_cast<size_t>(row) * static_cast<size_t>(out.u_pitch),
-                        u_src + static_cast<ptrdiff_t>(row) * static_cast<ptrdiff_t>(src_u_stride),
-                        static_cast<size_t>(chroma_width));
-            std::memcpy(out.v_plane.data() + static_cast<size_t>(row) * static_cast<size_t>(out.v_pitch),
-                        v_src + static_cast<ptrdiff_t>(row) * static_cast<ptrdiff_t>(src_v_stride),
-                        static_cast<size_t>(chroma_width));
-        }
-
-        bytes_copied = static_cast<size_t>(width) * static_cast<size_t>(height) +
-                       2U * static_cast<size_t>(chroma_width) * static_cast<size_t>(chroma_height);
+        bytes_copied = copyYuv420Planes(frame, out);
     } else if (format == AV_PIX_FMT_NV12) {
-        const int src_y_stride = frame.linesize[0];
-        const int src_uv_stride = frame.linesize[1];
-        if (src_y_stride == 0 || src_uv_stride == 0) {
-            return false;
-        }
-
-        out.y_pitch = width;
-        out.u_pitch = width;
-        out.v_pitch = 0;
-        out.y_plane.resize(static_cast<size_t>(out.y_pitch) * static_cast<size_t>(height));
-        out.u_plane.resize(static_cast<size_t>(out.u_pitch) * static_cast<size_t>(chroma_height));
-
-        const uint8_t* y_src = frame.data[0];
-        const uint8_t* uv_src = frame.data[1];
-        if (src_y_stride < 0) {
-            y_src += static_cast<ptrdiff_t>(src_y_stride) * (height - 1);
-        }
-        if (src_uv_stride < 0) {
-            uv_src += static_cast<ptrdiff_t>(src_uv_stride) * (chroma_height - 1);
-        }
-
-        for (int row = 0; row < height; ++row) {
-            std::memcpy(out.y_plane.data() + static_cast<size_t>(row) * static_cast<size_t>(out.y_pitch),
-                        y_src + static_cast<ptrdiff_t>(row) * static_cast<ptrdiff_t>(src_y_stride),
-                        static_cast<size_t>(width));
-        }
-        for (int row = 0; row < chroma_height; ++row) {
-            std::memcpy(out.u_plane.data() + static_cast<size_t>(row) * static_cast<size_t>(out.u_pitch),
-                        uv_src + static_cast<ptrdiff_t>(row) * static_cast<ptrdiff_t>(src_uv_stride),
-                        static_cast<size_t>(width));
-        }
-
-        bytes_copied = static_cast<size_t>(width) * static_cast<size_t>(height) +
-                       static_cast<size_t>(width) * static_cast<size_t>(chroma_height);
-    } else {
+        bytes_copied = copyNv12Planes(frame, out);
+    }
+    if (bytes_copied == 0) {
         return false;
     }
 
@@ -1054,6 +907,63 @@ bool Display::copyFrameData(const AVFrame& frame, PendingVideoFrame& out) {
     frame_copy_time_us_total_.fetch_add(copy_us);
     updateMaxAtomic(frame_copy_time_us_max_, copy_us);
     return true;
+}
+
+bool Display::referenceFrame(const AVFrame& frame, PendingVideoFrame& out) {
+    AVFrame* frame_ref = av_frame_alloc();
+    if (!frame_ref) {
+        return false;
+    }
+    if (av_frame_ref(frame_ref, const_cast<AVFrame*>(&frame)) < 0) {
+        av_frame_free(&frame_ref);
+        return false;
+    }
+
+    out.frame_ref.reset(frame_ref);
+    out.y_pitch = frame_ref->linesize[0];
+    out.u_pitch = frame_ref->linesize[1];
+    out.v_pitch = (out.format == AV_PIX_FMT_YUV420P) ? frame_ref->linesize[2] : 0;
+    out.direct_reference = true;
+    out.valid = true;
+    return true;
+}
+
+/// 返回拷贝的字节数；任一源 stride 为 0 时返回 0。
+size_t Display::copyYuv420Planes(const AVFrame& frame, PendingVideoFrame& out) {
+    const int width = out.width;
+    const int height = out.height;
+    const int chroma_width = std::max(1, (width + 1) / 2);
+    const int chroma_height = std::max(1, (height + 1) / 2);
+    if (frame.linesize[0] == 0 || frame.linesize[1] == 0 || frame.linesize[2] == 0) {
+        return 0;
+    }
+
+    out.y_pitch = width;
+    out.u_pitch = chroma_width;
+    out.v_pitch = chroma_width;
+    copyPlane(frame.data[0], frame.linesize[0], width, height, out.y_plane);
+    copyPlane(frame.data[1], frame.linesize[1], chroma_width, chroma_height, out.u_plane);
+    copyPlane(frame.data[2], frame.linesize[2], chroma_width, chroma_height, out.v_plane);
+    return static_cast<size_t>(width) * static_cast<size_t>(height) +
+           2U * static_cast<size_t>(chroma_width) * static_cast<size_t>(chroma_height);
+}
+
+/// 返回拷贝的字节数；任一源 stride 为 0 时返回 0。
+size_t Display::copyNv12Planes(const AVFrame& frame, PendingVideoFrame& out) {
+    const int width = out.width;
+    const int height = out.height;
+    const int chroma_height = std::max(1, (height + 1) / 2);
+    if (frame.linesize[0] == 0 || frame.linesize[1] == 0) {
+        return 0;
+    }
+
+    out.y_pitch = width;
+    out.u_pitch = width;
+    out.v_pitch = 0;
+    copyPlane(frame.data[0], frame.linesize[0], width, height, out.y_plane);
+    copyPlane(frame.data[1], frame.linesize[1], width, chroma_height, out.u_plane);
+    return static_cast<size_t>(width) * static_cast<size_t>(height) +
+           static_cast<size_t>(width) * static_cast<size_t>(chroma_height);
 }
 
 /// 渲染主循环：等待新帧或重建请求，并负责 SDL 呈现。
@@ -1184,280 +1094,27 @@ void Display::handleEvents() {
                 break;
                 
             case SDL_KEYDOWN:
-            {
-                const SDL_Keycode key_code = event.key.keysym.sym;
-
-                if (key_code == SDLK_ESCAPE) {
-                    if (fullscreen_.load()) {
-                        toggleFullscreen();
-                    } else {
-                        should_quit_.store(true);
-                    }
-                    break;
-                }
-
-                if (key_code == SDLK_RETURN || key_code == SDLK_KP_ENTER) {
-                    toggleFullscreen();
-                    break;
-                }
-
-                if (key_code == SDLK_f || event.key.keysym.scancode == SDL_SCANCODE_F) {
-                    toggleFullscreen();
-                    break;
-                }
-
-                std::optional<input::PlayerAction> action = hotkey_manager_.actionForKey(key_code);
-                if (!action && key_code == SDLK_EQUALS) {
-                    action = input::PlayerAction::VolumeUp;
-                } else if (!action && key_code == SDLK_MINUS) {
-                    action = input::PlayerAction::VolumeDown;
-                }
-                if (!action) {
-                    break;
-                }
-
-                switch (*action) {
-                case input::PlayerAction::PlayPause:
-                    toggle_pause_requested_.store(true);
-                    break;
-                case input::PlayerAction::SeekBackward:
-                case input::PlayerAction::SeekForward: {
-                    const bool ctrl_pressed = (event.key.keysym.mod & KMOD_CTRL) != 0;
-                    const double delta = ctrl_pressed ? kSeekStepSecondsCtrl : kSeekStepSeconds;
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    seek_delta_seconds_ += (*action == input::PlayerAction::SeekForward) ? delta : -delta;
-                    seek_delta_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::VolumeUp:
-                case input::PlayerAction::VolumeDown: {
-                    const float direction = (*action == input::PlayerAction::VolumeUp) ? 1.0f : -1.0f;
-                    const float next = clampVolume(overlay_volume_.load() + direction * kVolumeStep);
-                    {
-                        std::lock_guard<std::mutex> lock(request_mutex_);
-                        requested_volume_ = next;
-                        volume_change_requested_ = true;
-                    }
-                    overlay_volume_.store(next);
-                    break;
-                }
-                case input::PlayerAction::ToggleMute: {
-                    const float current = clampVolume(overlay_volume_.load());
-                    float next = current;
-                    if (current > 0.0001f) {
-                        last_nonzero_volume_ = current;
-                        next = 0.0f;
-                    } else {
-                        next = clampVolume(last_nonzero_volume_);
-                        if (next < 0.0001f) {
-                            next = 0.5f;
-                        }
-                    }
-                    {
-                        std::lock_guard<std::mutex> lock(request_mutex_);
-                        requested_volume_ = next;
-                        volume_change_requested_ = true;
-                    }
-                    overlay_volume_.store(next);
-                    break;
-                }
-                case input::PlayerAction::SpeedDown:
-                case input::PlayerAction::SpeedUp: {
-                    const double delta = (*action == input::PlayerAction::SpeedUp) ? kSpeedStep : -kSpeedStep;
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    speed_delta_ += delta;
-                    speed_change_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::SpeedReset: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    speed_reset_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::PreviousItem: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    previous_item_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::NextItem: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    next_item_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::ToggleSubtitle: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    subtitle_toggle_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::SetABRepeatStart: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    ab_repeat_start_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::SetABRepeatEnd: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    ab_repeat_end_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::ClearABRepeat: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    ab_repeat_clear_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::TakeScreenshot: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    screenshot_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::StepFrameBackward: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    step_frame_backward_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::StepFrameForward: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    step_frame_forward_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::SubtitleDelayDown:
-                case input::PlayerAction::SubtitleDelayUp: {
-                    const double delta = (*action == input::PlayerAction::SubtitleDelayUp) ? 0.1 : -0.1;
-                    const bool ctrl_pressed = (event.key.keysym.mod & KMOD_CTRL) != 0;
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    if (ctrl_pressed) {
-                        audio_delay_delta_seconds_ += delta;
-                        audio_delay_change_requested_ = true;
-                    } else {
-                        subtitle_delay_delta_seconds_ += delta;
-                        subtitle_delay_change_requested_ = true;
-                    }
-                    break;
-                }
-                case input::PlayerAction::SeekTo10Percent:
-                case input::PlayerAction::SeekTo20Percent:
-                case input::PlayerAction::SeekTo30Percent:
-                case input::PlayerAction::SeekTo40Percent:
-                case input::PlayerAction::SeekTo50Percent:
-                case input::PlayerAction::SeekTo60Percent:
-                case input::PlayerAction::SeekTo70Percent:
-                case input::PlayerAction::SeekTo80Percent:
-                case input::PlayerAction::SeekTo90Percent: {
-                    double ratio = 0.0;
-                    switch (*action) {
-                    case input::PlayerAction::SeekTo10Percent:
-                        ratio = 0.1;
-                        break;
-                    case input::PlayerAction::SeekTo20Percent:
-                        ratio = 0.2;
-                        break;
-                    case input::PlayerAction::SeekTo30Percent:
-                        ratio = 0.3;
-                        break;
-                    case input::PlayerAction::SeekTo40Percent:
-                        ratio = 0.4;
-                        break;
-                    case input::PlayerAction::SeekTo50Percent:
-                        ratio = 0.5;
-                        break;
-                    case input::PlayerAction::SeekTo60Percent:
-                        ratio = 0.6;
-                        break;
-                    case input::PlayerAction::SeekTo70Percent:
-                        ratio = 0.7;
-                        break;
-                    case input::PlayerAction::SeekTo80Percent:
-                        ratio = 0.8;
-                        break;
-                    case input::PlayerAction::SeekTo90Percent:
-                        ratio = 0.9;
-                        break;
-                    default:
-                        break;
-                    }
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    seek_ratio_ = ratio;
-                    seek_requested_ = true;
-                    seek_preview_active_ = false;
-                    break;
-                }
-                case input::PlayerAction::PreviousChapter: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    previous_chapter_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::NextChapter: {
-                    std::lock_guard<std::mutex> lock(request_mutex_);
-                    next_chapter_requested_ = true;
-                    break;
-                }
-                case input::PlayerAction::ToggleFullscreen:
-                    toggleFullscreen();
-                    break;
-                case input::PlayerAction::Quit:
-                    should_quit_.store(true);
-                    break;
-                }
+                handleKeyDown(event.key);
                 break;
-            }
             case SDL_SYSWMEVENT:
-#if defined(_WIN32)
-                if (event.syswm.msg && event.syswm.msg->subsystem == SDL_SYSWM_WINDOWS) {
-                    constexpr unsigned int kWmKeyDown = 0x0100;
-                    constexpr unsigned int kWmSysKeyDown = 0x0104;
-                    const unsigned int message = event.syswm.msg->msg.win.msg;
-                    const uintptr_t key = static_cast<uintptr_t>(event.syswm.msg->msg.win.wParam);
-                    if ((message == kWmKeyDown || message == kWmSysKeyDown) &&
-                        (key == static_cast<uintptr_t>('F'))) {
-                        toggleFullscreen();
-                    }
+                if (input::isWin32FullscreenKey(event)) {
+                    toggleFullscreen();
                 }
-#endif
                 break;
             case SDL_DROPFILE:
-            {
-                std::lock_guard<std::mutex> lock(request_mutex_);
-                open_file_path_ = event.drop.file ? event.drop.file : "";
-                open_file_requested_ = !open_file_path_.empty();
-                if (event.drop.file) {
-                    SDL_free(event.drop.file);
-                }
+                input::pushDroppedFile(commands_, event.drop.file);
                 break;
-            }
 
             case SDL_WINDOWEVENT:
-                if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
-                    SDL_StopTextInput();
-                }
-                if (event.window.event == SDL_WINDOWEVENT_MINIMIZED ||
-                    event.window.event == SDL_WINDOWEVENT_HIDDEN) {
-                    minimized_.store(true);
-                    render_queue_cv_.notify_one();
-                } else if (event.window.event == SDL_WINDOWEVENT_RESTORED ||
-                           event.window.event == SDL_WINDOWEVENT_SHOWN ||
-                           event.window.event == SDL_WINDOWEVENT_MAXIMIZED ||
-                           event.window.event == SDL_WINDOWEVENT_RESIZED ||
-                           event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
-                    minimized_.store(false);
-                    texture_reset_requested_.store(true);
-                    render_queue_cv_.notify_one();
-                }
-
-                if (event.window.event == SDL_WINDOWEVENT_RESIZED ||
-                    event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
-                    event.window.event == SDL_WINDOWEVENT_MAXIMIZED ||
-                    event.window.event == SDL_WINDOWEVENT_RESTORED) {
-                    updateWindowSizeFromSdl(window_, width_, height_);
-                }
+                handleWindowEvent(event.window);
                 break;
 #if defined(SDL_RENDER_TARGETS_RESET)
             case SDL_RENDER_TARGETS_RESET:
-                renderer_reset_requested_.store(true);
-                texture_reset_requested_.store(true);
-                render_queue_cv_.notify_one();
-                break;
 #endif
 #if defined(SDL_RENDER_DEVICE_RESET)
             case SDL_RENDER_DEVICE_RESET:
+#endif
+#if defined(SDL_RENDER_TARGETS_RESET) || defined(SDL_RENDER_DEVICE_RESET)
                 renderer_reset_requested_.store(true);
                 texture_reset_requested_.store(true);
                 render_queue_cv_.notify_one();
@@ -1465,39 +1122,9 @@ void Display::handleEvents() {
 #endif
 
             case SDL_MOUSEBUTTONDOWN:
-                if (event.button.button != SDL_BUTTON_LEFT) {
-                    break;
-                }
-                if (pointInRect(event.button.x, event.button.y, computeControlLayout(width_.load(), height_.load()).progress_track)) {
-                    dragging_seek_ = true;
-                    updateSeekFromMouse(event.button.x, false);
-                } else if (pointInRect(event.button.x, event.button.y, computeControlLayout(width_.load(), height_.load()).volume_track)) {
-                    dragging_volume_ = true;
-                    updateVolumeFromMouse(event.button.x);
-                }
-                break;
-
             case SDL_MOUSEMOTION:
-                if (dragging_seek_) {
-                    updateSeekFromMouse(event.motion.x, false);
-                }
-                if (dragging_volume_) {
-                    updateVolumeFromMouse(event.motion.x);
-                }
-                break;
-
             case SDL_MOUSEBUTTONUP:
-                if (event.button.button != SDL_BUTTON_LEFT) {
-                    break;
-                }
-                if (dragging_seek_) {
-                    updateSeekFromMouse(event.button.x, true);
-                    dragging_seek_ = false;
-                }
-                if (dragging_volume_) {
-                    updateVolumeFromMouse(event.button.x);
-                    dragging_volume_ = false;
-                }
+                handleMouseEvent(event);
                 break;
                 
             default:
@@ -1506,191 +1133,88 @@ void Display::handleEvents() {
     }
 }
 
-bool Display::consumeTogglePauseRequest() {
-    return toggle_pause_requested_.exchange(false);
+void Display::handleWindowEvent(const SDL_WindowEvent& window_event) {
+    const Uint8 type = window_event.event;
+    if (type == SDL_WINDOWEVENT_FOCUS_GAINED) {
+        SDL_StopTextInput();
+    }
+    if (type == SDL_WINDOWEVENT_MINIMIZED || type == SDL_WINDOWEVENT_HIDDEN) {
+        minimized_.store(true);
+        render_queue_cv_.notify_one();
+    } else if (type == SDL_WINDOWEVENT_RESTORED || type == SDL_WINDOWEVENT_SHOWN ||
+               type == SDL_WINDOWEVENT_MAXIMIZED || type == SDL_WINDOWEVENT_RESIZED ||
+               type == SDL_WINDOWEVENT_SIZE_CHANGED) {
+        minimized_.store(false);
+        texture_reset_requested_.store(true);
+        render_queue_cv_.notify_one();
+    }
+
+    if (type == SDL_WINDOWEVENT_RESIZED || type == SDL_WINDOWEVENT_SIZE_CHANGED ||
+        type == SDL_WINDOWEVENT_MAXIMIZED || type == SDL_WINDOWEVENT_RESTORED) {
+        updateWindowSizeFromSdl(window_, width_, height_);
+    }
 }
 
-bool Display::consumeSeekRequest(double& normalized_position) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!seek_requested_) {
-        return false;
+void Display::handleMouseEvent(const SDL_Event& event) {
+    if (event.type == SDL_MOUSEMOTION) {
+        if (drag_.dragging_seek) {
+            updateSeekFromMouse(event.motion.x, false);
+        }
+        if (drag_.dragging_volume) {
+            updateVolumeFromMouse(event.motion.x);
+        }
+        return;
     }
-    normalized_position = seek_ratio_;
-    seek_requested_ = false;
-    return true;
+    if (event.button.button != SDL_BUTTON_LEFT) {
+        return;
+    }
+    if (event.type == SDL_MOUSEBUTTONDOWN) {
+        const ControlLayout layout = computeControlLayout(width_.load(), height_.load());
+        if (pointInRect(event.button.x, event.button.y, layout.progress_track)) {
+            drag_.dragging_seek = true;
+            updateSeekFromMouse(event.button.x, false);
+        } else if (pointInRect(event.button.x, event.button.y, layout.volume_track)) {
+            drag_.dragging_volume = true;
+            updateVolumeFromMouse(event.button.x);
+        }
+        return;
+    }
+    if (drag_.dragging_seek) {
+        updateSeekFromMouse(event.button.x, true);
+        drag_.dragging_seek = false;
+    }
+    if (drag_.dragging_volume) {
+        updateVolumeFromMouse(event.button.x);
+        drag_.dragging_volume = false;
+    }
 }
 
-bool Display::consumeSeekDeltaRequest(double& delta_seconds) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!seek_delta_requested_) {
-        return false;
-    }
-    delta_seconds = seek_delta_seconds_;
-    seek_delta_seconds_ = 0.0;
-    seek_delta_requested_ = false;
-    return true;
+bool Display::pollCommand(input::PlaybackCommand& command) {
+    return commands_.tryPop(command);
 }
 
-bool Display::consumeVolumeChangeRequest(float& volume) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!volume_change_requested_) {
-        return false;
+/// 按键交给共享映射器翻译；窗口动作（全屏、退出）在本地执行，播放动作写入命令队列。
+void Display::handleKeyDown(const SDL_KeyboardEvent& key_event) {
+    input::KeyPress key;
+    key.key_code = static_cast<int>(key_event.keysym.sym);
+    key.scancode = static_cast<int>(key_event.keysym.scancode);
+    key.ctrl = (key_event.keysym.mod & KMOD_CTRL) != 0;
+    const input::KeyPressResult result = key_mapper_.handleKeyPress(key, fullscreen_.load(), overlay_volume_.load());
+    if (result.window_effect == input::KeyWindowEffect::ToggleFullscreen) {
+        toggleFullscreen();
+    } else if (result.window_effect == input::KeyWindowEffect::Quit) {
+        should_quit_.store(true);
     }
-    volume = requested_volume_;
-    volume_change_requested_ = false;
-    return true;
-}
-
-bool Display::consumeSpeedChangeRequest(double& speed_delta) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!speed_change_requested_) {
-        return false;
+    if (!result.command) {
+        return;
     }
-    speed_delta = speed_delta_;
-    speed_delta_ = 0.0;
-    speed_change_requested_ = false;
-    return true;
-}
-
-bool Display::consumeResetSpeedRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!speed_reset_requested_) {
-        return false;
+    if (result.command->type == input::PlaybackCommandType::SetVolume) {
+        overlay_volume_.store(static_cast<float>(result.command->value));
+    } else if (result.command->type == input::PlaybackCommandType::SeekToRatio) {
+        std::lock_guard<std::mutex> lock(request_mutex_);
+        drag_.seek_preview_active = false;
     }
-    speed_reset_requested_ = false;
-    return true;
-}
-
-bool Display::consumeToggleSubtitleRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!subtitle_toggle_requested_) {
-        return false;
-    }
-    subtitle_toggle_requested_ = false;
-    return true;
-}
-
-bool Display::consumeSetABRepeatStartRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!ab_repeat_start_requested_) {
-        return false;
-    }
-    ab_repeat_start_requested_ = false;
-    return true;
-}
-
-bool Display::consumeSetABRepeatEndRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!ab_repeat_end_requested_) {
-        return false;
-    }
-    ab_repeat_end_requested_ = false;
-    return true;
-}
-
-bool Display::consumeClearABRepeatRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!ab_repeat_clear_requested_) {
-        return false;
-    }
-    ab_repeat_clear_requested_ = false;
-    return true;
-}
-
-bool Display::consumeScreenshotRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!screenshot_requested_) {
-        return false;
-    }
-    screenshot_requested_ = false;
-    return true;
-}
-
-bool Display::consumeStepFrameBackwardRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!step_frame_backward_requested_) {
-        return false;
-    }
-    step_frame_backward_requested_ = false;
-    return true;
-}
-
-bool Display::consumeStepFrameForwardRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!step_frame_forward_requested_) {
-        return false;
-    }
-    step_frame_forward_requested_ = false;
-    return true;
-}
-
-bool Display::consumeSubtitleDelayChangeRequest(double& delta_seconds) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!subtitle_delay_change_requested_) {
-        return false;
-    }
-    delta_seconds = subtitle_delay_delta_seconds_;
-    subtitle_delay_delta_seconds_ = 0.0;
-    subtitle_delay_change_requested_ = false;
-    return true;
-}
-
-bool Display::consumeAudioDelayChangeRequest(double& delta_seconds) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!audio_delay_change_requested_) {
-        return false;
-    }
-    delta_seconds = audio_delay_delta_seconds_;
-    audio_delay_delta_seconds_ = 0.0;
-    audio_delay_change_requested_ = false;
-    return true;
-}
-
-bool Display::consumeNextChapterRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!next_chapter_requested_) {
-        return false;
-    }
-    next_chapter_requested_ = false;
-    return true;
-}
-
-bool Display::consumePreviousChapterRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!previous_chapter_requested_) {
-        return false;
-    }
-    previous_chapter_requested_ = false;
-    return true;
-}
-
-bool Display::consumeNextItemRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!next_item_requested_) {
-        return false;
-    }
-    next_item_requested_ = false;
-    return true;
-}
-
-bool Display::consumePreviousItemRequest() {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!previous_item_requested_) {
-        return false;
-    }
-    previous_item_requested_ = false;
-    return true;
-}
-
-bool Display::consumeOpenFileRequest(std::string& path) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    if (!open_file_requested_) {
-        return false;
-    }
-    path = open_file_path_;
-    open_file_path_.clear();
-    open_file_requested_ = false;
-    return !path.empty();
+    commands_.push(*result.command);
 }
 
 /// 更新渲染线程使用的叠加层状态，用于绘制控制条和字幕。
@@ -1699,9 +1223,7 @@ void Display::setOverlayState(double position, double duration, float volume, bo
     overlay_duration_.store(std::max(0.0, duration));
     const float clamped_volume = clampVolume(volume);
     overlay_volume_.store(clamped_volume);
-    if (clamped_volume > 0.0001f) {
-        last_nonzero_volume_ = clamped_volume;
-    }
+    key_mapper_.noteVolume(clamped_volume);
     overlay_paused_.store(paused);
 }
 
@@ -1711,8 +1233,7 @@ void Display::setSubtitleText(const std::string& text) {
 }
 
 void Display::setHotkeyManager(const input::HotkeyManager& hotkey_manager) {
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    hotkey_manager_ = hotkey_manager;
+    key_mapper_.setHotkeyManager(hotkey_manager);
 }
 
 void Display::setPreferredRendererDriver(const std::string& driver_name) {
@@ -1859,11 +1380,11 @@ void Display::drawControls(int window_width, int window_height) {
 
     {
         std::lock_guard<std::mutex> lock(request_mutex_);
-        if (seek_preview_active_) {
-            progress = seek_preview_ratio_;
+        if (drag_.seek_preview_active) {
+            progress = drag_.seek_preview_ratio;
         }
-        if (dragging_volume_) {
-            volume = requested_volume_;
+        if (drag_.dragging_volume) {
+            volume = drag_.drag_volume;
         }
     }
 
@@ -1910,13 +1431,16 @@ void Display::updateSeekFromMouse(int mouse_x, bool commit) {
     const double ratio = clampRatio(
         static_cast<double>(mouse_x - layout.progress_track.x) / static_cast<double>(layout.progress_track.w));
 
-    std::lock_guard<std::mutex> lock(request_mutex_);
-    seek_preview_active_ = true;
-    seek_preview_ratio_ = ratio;
+    {
+        std::lock_guard<std::mutex> lock(request_mutex_);
+        drag_.seek_preview_active = !commit;
+        drag_.seek_preview_ratio = ratio;
+    }
     if (commit) {
-        seek_ratio_ = ratio;
-        seek_requested_ = true;
-        seek_preview_active_ = false;
+        input::PlaybackCommand command;
+        command.type = input::PlaybackCommandType::SeekToRatio;
+        command.value = ratio;
+        commands_.push(command);
     }
 }
 
@@ -1930,10 +1454,13 @@ void Display::updateVolumeFromMouse(int mouse_x) {
         static_cast<double>(mouse_x - layout.volume_track.x) / static_cast<double>(layout.volume_track.w)));
     {
         std::lock_guard<std::mutex> lock(request_mutex_);
-        requested_volume_ = next_volume;
-        volume_change_requested_ = true;
+        drag_.drag_volume = next_volume;
     }
     overlay_volume_.store(next_volume);
+    input::PlaybackCommand command;
+    command.type = input::PlaybackCommandType::SetVolume;
+    command.value = next_volume;
+    commands_.push(command);
 }
 
 /// 记录全屏切换请求；实际 SDL 切换由渲染线程执行。

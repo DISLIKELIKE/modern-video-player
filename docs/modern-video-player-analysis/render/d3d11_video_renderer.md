@@ -12,7 +12,7 @@ Windows Direct3D 11 渲染后端。它实现视频帧渲染、窗口事件输入
 |---|---|
 | `init(config)` / `close()` | 创建和释放 D3D11 渲染资源 |
 | `renderFrame` / `present` / `clear` | 帧渲染和交换链呈现 |
-| `handleEvents` / `consume*Request` | SDL/窗口输入转为播放器动作 |
+| `handleEvents` / `pollCommand` | SDL/窗口输入转为 `PlaybackCommand`，由 PlayerCore 逐条取出 |
 | `setOverlayState` / `setSubtitleText` / `setSubtitleItems` | 控制栏和字幕 overlay |
 | `supportsNativeFrameFormat` | 判断 native frame 支持 |
 | `nativeDeviceHandle()` | 暴露 D3D11 设备句柄 |
@@ -45,4 +45,4 @@ flowchart LR
 ## 注意点
 
 - HDR 相关行为同时受 CLI、环境变量、系统显示能力和内容元数据影响。
-- 修改输入请求时需要与 OpenGL/SDL/Vulkan 后端的 `consume*Request` 对齐。
+- 按键翻译统一在 `input::KeyActionMapper`，四个后端共用；后端只负责窗口动作（全屏/退出）与鼠标控制条。

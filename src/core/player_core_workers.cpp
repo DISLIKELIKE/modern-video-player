@@ -270,17 +270,27 @@ bool PlayerCore::decodeVideoFrame(VideoFrame& out) {
     env.current_serial = [this] { return currentTimelineSerial(); };
     env.accepted_serial = [this] { return acceptedTimelineSerial(); };
     env.log_diagnostics = [this](const char* source_tag) { maybeLogDiagnostics(source_tag); };
-    PendingRuntimeFailure failure;
-    bool decoded = false;
-    {
-        std::lock_guard<std::mutex> codec_lock(video_codec_mutex_);
-        decoded = video_decoder_.decode(out, env, failure);
+    while (true) {
+        PendingRuntimeFailure failure;
+        bool decoded = false;
+        {
+            std::lock_guard<std::mutex> codec_lock(video_codec_mutex_);
+            decoded = video_decoder_.decode(out, env, failure);
+        }
+        if (failure.pending) {
+            LOG_WARNING("[视频解码][失败处理] 已释放解码锁，开始处理运行时失败；原因=" << failure.reason);
+            return handleRuntimeFailure(failure.code, failure.message, failure.reason, failure.policy);
+        }
+        out.is_seek_preview = false;
+        if (!decoded) {
+            return false;
+        }
+        if (!shouldDropBeforeSeekTarget(video_seek_drop_, out.serial, out.pts, out.duration, "视频")) {
+            out.is_seek_preview = out.pts + kSeekPreviewMinGapSeconds <= video_seek_drop_.target.load() &&
+                                  video_seek_drop_.serial.load() == out.serial;
+            return true;
+        }
     }
-    if (failure.pending) {
-        LOG_WARNING("[视频解码][失败处理] 已释放解码锁，开始处理运行时失败；原因=" << failure.reason);
-        return handleRuntimeFailure(failure.code, failure.message, failure.reason, failure.policy);
-    }
-    return decoded;
 }
 /// 从音频包队列解码一帧 PCM，并重采样到 SDL 输出格式。
 bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
@@ -295,17 +305,58 @@ bool PlayerCore::decodeAudioFrame(AudioFrame& out) {
     env.output_channels = audio_player_->outputChannels();
     env.is_accepted_serial = [this](TimelineSerial serial) { return isAcceptedTimelineSerial(serial); };
     env.log_diagnostics = [this](const char* source_tag) { maybeLogDiagnostics(source_tag); };
-    PendingRuntimeFailure failure;
-    bool decoded = false;
-    {
-        std::lock_guard<std::mutex> codec_lock(audio_codec_mutex_);
-        decoded = audio_decoder_.decode(out, env, failure);
+    while (true) {
+        PendingRuntimeFailure failure;
+        bool decoded = false;
+        {
+            std::lock_guard<std::mutex> codec_lock(audio_codec_mutex_);
+            decoded = audio_decoder_.decode(out, env, failure);
+        }
+        if (failure.pending) {
+            LOG_WARNING("[音频解码][失败处理] 已释放解码锁，开始处理运行时失败；原因=" << failure.reason);
+            return handleRuntimeFailure(failure.code, failure.message, failure.reason, failure.policy);
+        }
+        if (!decoded || !shouldDropBeforeSeekTarget(audio_seek_drop_, out.serial, out.pts, out.duration, "音频")) {
+            return decoded;
+        }
     }
-    if (failure.pending) {
-        LOG_WARNING("[音频解码][失败处理] 已释放解码锁，开始处理运行时失败；原因=" << failure.reason);
-        return handleRuntimeFailure(failure.code, failure.message, failure.reason, failure.policy);
+}
+
+/// 精确 seek：标记新时间线上早于目标时间的音视频帧需要丢弃。
+void PlayerCore::armSeekDrop(double target_seconds, TimelineSerial serial) {
+    for (SeekDropState* state : {&video_seek_drop_, &audio_seek_drop_}) {
+        state->target.store(target_seconds);
+        state->dropped.store(0);
+        state->preview_pending.store(state == &video_seek_drop_);
+        state->serial.store(serial);
     }
-    return decoded;
+}
+
+/// 帧结束时间不晚于 seek 目标时丢弃；首个保留帧解除标记并记录丢弃数量。
+/// 视频的首个关键帧离目标较远时先放行作为预览，之后的中间帧照常丢弃。
+bool PlayerCore::shouldDropBeforeSeekTarget(SeekDropState& state, TimelineSerial serial, double pts,
+                                            double duration, const char* stream_tag) {
+    TimelineSerial armed = state.serial.load();
+    if (armed == kInvalidTimelineSerial || serial != armed) {
+        return false;
+    }
+    constexpr double kKeepToleranceSeconds = 0.001;
+    const double target = state.target.load();
+    if (pts + std::max(0.0, duration) + kKeepToleranceSeconds <= target) {
+        if (state.preview_pending.exchange(false) && target - pts >= kSeekPreviewMinGapSeconds) {
+            LOG_INFO("[播放核心][精确seek] 先显示关键帧预览；流=" << stream_tag << "；目标=" << target
+                     << "s；预览帧pts=" << pts << "s；待追赶=" << (target - pts) << "s；时间线=" << serial);
+            return false;
+        }
+        state.dropped.fetch_add(1);
+        return true;
+    }
+    if (state.serial.compare_exchange_strong(armed, kInvalidTimelineSerial)) {
+        LOG_INFO("[播放核心][精确seek] 已到达目标；流=" << stream_tag << "；目标=" << target
+                 << "s；首帧pts=" << pts << "s；丢弃帧数=" << state.dropped.load()
+                 << "；时间线=" << serial << "；结果=成功");
+    }
+    return false;
 }
 
 }  // namespace vp::core

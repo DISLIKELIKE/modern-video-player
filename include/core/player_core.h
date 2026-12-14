@@ -341,6 +341,35 @@ private:
 
 
 
+    // failed=false means the step succeeded; otherwise open() reports these fields via fail_open.
+    struct OpenStepFailure {
+        bool failed{false};
+        ErrorCode code{ErrorCode::None};
+        const char* message{""};
+        const char* reason{""};
+    };
+
+    void selectInitialSubtitleTrack();
+
+    void recordStartupPlan(const platform::PlatformCapabilities& platform_capabilities,
+                           const PlaybackOpenPlan& open_plan);
+
+    OpenStepFailure initVideoRenderer(const MediaInfo& info,
+                                      const PlaybackOpenPlan& open_plan,
+                                      const platform::PlatformCapabilities& platform_capabilities);
+
+    OpenStepFailure initAudioOutput(const MediaInfo& info, bool has_video_stream, bool has_audio_stream);
+
+    void resetOpenRequestState();
+
+    PlaybackOpenPlan buildOpenPlan(const MediaInfo& info, platform::PlatformCapabilities& platform_capabilities);
+
+    void finishOpen(const MediaInfo& info, bool has_video_stream, bool has_audio_stream);
+
+    void applyPlaybackCommand(const input::PlaybackCommand& command);
+
+    void applySeekCommand(const input::PlaybackCommand& command);
+
     bool initDecoders(const PlaybackOpenPlan& plan);
 
     void releaseDecoders();
@@ -369,7 +398,7 @@ private:
 
     bool applySeekSideEffects(double timestamp,
                               bool was_playing,
-                              bool demux_was_running,
+                              bool restart_demux,
                               TimelineSerial pending_seek_serial,
                               const char* reason);
 
@@ -387,6 +416,20 @@ private:
     void reapCompletedWorkers();
 
 
+
+    struct SeekDropState {
+        std::atomic<TimelineSerial> serial{kInvalidTimelineSerial};
+        std::atomic<double> target{0.0};
+        std::atomic<uint64_t> dropped{0};
+        std::atomic<bool> preview_pending{false};
+    };
+
+    static constexpr double kSeekPreviewMinGapSeconds = 0.5;
+
+    void armSeekDrop(double target_seconds, TimelineSerial serial);
+
+    bool shouldDropBeforeSeekTarget(SeekDropState& state, TimelineSerial serial, double pts,
+                                    double duration, const char* stream_tag);
 
     bool decodeVideoFrame(VideoFrame& out);
 
@@ -557,6 +600,10 @@ private:
     std::atomic<TimelineSerial> next_timeline_serial_{1};
 
     std::atomic<TimelineSerial> audio_output_serial_{kInvalidTimelineSerial};
+
+    SeekDropState video_seek_drop_{};
+
+    SeekDropState audio_seek_drop_{};
 
     mutable std::mutex core_state_mutex_;
 

@@ -611,7 +611,7 @@ void OpenGLVideoRenderer::Impl::drawOsdOverlay(const PendingVideoFrame* frame, i
     {
         std::lock_guard<std::mutex> lock(request_mutex_);
         preview_progress = seek_preview_ratio_;
-        preview_volume = requests_.requested_volume;
+        preview_volume = drag_volume_;
         dragging_seek = dragging_seek_;
         dragging_volume = dragging_volume_;
         seek_preview_active = seek_preview_active_;

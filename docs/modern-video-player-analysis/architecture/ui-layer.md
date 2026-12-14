@@ -48,8 +48,10 @@ flowchart TB
 | 组件 | 类型 | 入口 | 主要数据 | 输出请求 |
 |---|---|---|---|---|
 | `main.cpp` | 事件泵调用方 | playback loop | 播放列表、设置、退出条件 | `player.pumpEvents()` |
-| `IPlaybackInputSource` | 接口 | renderer 实现 | 键盘、鼠标、拖拽 | seek/pause/volume/screenshot 等 consume 接口 |
+| `IPlaybackInputSource` | 接口 | renderer 实现 | 键盘、鼠标、拖拽 | `pollCommand(PlaybackCommand&)` 逐条取出输入命令 |
 | `HotkeyManager` | 配置模型 | 设置加载 | action → key code | `actionForKey` |
+| `KeyActionMapper` | 共享按键映射 | 各 renderer 持有 | 热键表、静音恢复音量 | 窗口动作（全屏/退出）+ `PlaybackCommand` |
+| `PlaybackCommandQueue` | 线程安全命令队列 | 各 renderer 持有 | 待执行命令（上限 256） | 相邻同类增量累加、绝对值取最新 |
 | `IRenderOverlaySink` | 接口 | PlayerCore | 字幕、进度、音量、字幕轨 | renderer overlay 状态 |
 | `D3D11VideoRenderer` | 窗口 + GPU renderer | RendererFactory | video frame + overlay | 输入请求、诊断 |
 | `OpenGLVideoRenderer` | 窗口 + GPU renderer | RendererFactory | video frame + overlay | 输入请求、诊断 |
@@ -72,12 +74,12 @@ sequenceDiagram
     VP->>PC: pumpEvents()
     PC->>REN: handleEvents()
     OS-->>REN: keyboard / mouse / drop
-    REN->>REN: 转换为一次性请求
-    PC->>REN: consumeTogglePauseRequest()
-    PC->>REN: consumeSeekRequest()/consumeSeekDeltaRequest()
-    PC->>REN: consumeVolumeChangeRequest()
-    PC->>REN: consumeOpenFileRequest()
-    PC->>PC: 调用 play/pause/seek/setVolume/open request
+    REN->>REN: KeyActionMapper 翻译按键；鼠标/拖拽生成命令
+    REN->>REN: PlaybackCommandQueue.push(command)
+    loop 直到队列为空
+        PC->>REN: pollCommand(command)
+        PC->>PC: applyPlaybackCommand：play/pause/seek/setVolume/open request
+    end
 ```
 
 ## 四、Overlay 数据流
@@ -103,7 +105,7 @@ sequenceDiagram
 
 | 线程 | 持有者 | 职责 |
 |---|---|---|
-| main/event thread | `main.cpp`, `PlayerCore::pumpEvents` | 调用 renderer `handleEvents`，消费输入请求 |
+| main/event thread | `main.cpp`, `PlayerCore::pumpEvents` | 调用 renderer `handleEvents`，取出并执行输入命令 |
 | render thread | `Scheduler::renderLoop` | 拉取 VideoFrame 并调用 PlayerCore render callback |
 | renderer 内部线程 | 部分后端 / legacy Display | 旧 SDL Display 有独立 render thread；新后端按各自实现 |
 | audio callback | SDL audio | 从 AudioPlayer 队列取样本 |
@@ -122,6 +124,7 @@ sequenceDiagram
 ## 七、注意点
 
 - `PlayerCore::pumpEvents` 会检查事件线程 id；从非事件线程调用会被忽略并记录 warning。
-- renderer 的输入请求是一次性状态，必须通过 `consume*Request` 消费后清除。
+- renderer 的输入以 `PlaybackCommand` 排队，`PlayerCore::pumpEvents` 按入队顺序逐条执行；相邻同类增量命令（SeekBy、ChangeSpeed、Change*Delay）累加，相邻同类绝对值命令（SeekToRatio、SetVolume、OpenFile）只保留最新。
+- 按键到命令的翻译统一在 `input::KeyActionMapper`，新增快捷键动作只需改 `HotkeyManager`、`KeyActionMapper`、`PlaybackCommandType` 与 `PlayerCore::applyPlaybackCommand`。
 - 新后端应同时实现 `IVideoRenderer`、`IPlaybackInputSource` 和必要的 `IRenderOverlaySink`，否则 PlayerCore 无法统一接入。
 

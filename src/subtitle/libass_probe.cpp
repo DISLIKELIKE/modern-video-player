@@ -1,4 +1,5 @@
 ﻿#include "subtitle/libass_probe.h"
+#include "platform/ascii_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -23,12 +24,7 @@ namespace vp::subtitle {
 
 namespace {
 
-std::string toLowerAscii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
-}
+using platform::toLowerAscii;
 
 std::string subtitleExtension(const std::string& subtitle_path) {
     const std::filesystem::path path(subtitle_path);

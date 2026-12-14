@@ -25,6 +25,8 @@ struct VideoFrame {
     TimelineSerial serial{kInvalidTimelineSerial};
     /// 标记该帧是否可用于渲染。
     bool valid{false};
+    /// 精确 seek 追赶期间先行显示的关键帧；不参与时钟同步，也不推进播放位置。
+    bool is_seek_preview{false};
 
     /// 分配内部 `AVFrame`。
     VideoFrame();

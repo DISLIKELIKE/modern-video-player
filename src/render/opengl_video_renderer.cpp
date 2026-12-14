@@ -68,10 +68,7 @@ bool OpenGLVideoRenderer::Impl::init(const VideoRendererConfig& config) {
     present_wait_warning_logged_ = false;
     {
         std::lock_guard<std::mutex> lock(request_mutex_);
-        requests_ = ControlRequests{};
-        open_file_requested_ = false;
-        open_file_path_.clear();
-        last_nonzero_volume_ = 1.0f;
+        drag_volume_ = 1.0f;
         dragging_seek_ = false;
         dragging_volume_ = false;
         seek_preview_active_ = false;
@@ -87,6 +84,8 @@ bool OpenGLVideoRenderer::Impl::init(const VideoRendererConfig& config) {
         hover_volume_ = false;
         hover_fullscreen_button_ = false;
     }
+    commands_.clear();
+    key_mapper_.resetVolumeMemory();
     resetDiagnostics();
     hdr_bridge_mode_ = readOpenGLHdrBridgeMode();
     hdr_bridge_requested_.store(false);
@@ -1111,28 +1110,7 @@ void OpenGLVideoRenderer::present() { impl_->present(); }
 void OpenGLVideoRenderer::clear() { impl_->clear(); }
 void OpenGLVideoRenderer::handleEvents() { impl_->handleEvents(); }
 bool OpenGLVideoRenderer::shouldQuit() const { return impl_->shouldQuit(); }
-bool OpenGLVideoRenderer::consumeTogglePauseRequest() { return impl_->consumeTogglePauseRequest(); }
-bool OpenGLVideoRenderer::consumeSeekRequest(double& normalized_position) { return impl_->consumeSeekRequest(normalized_position); }
-bool OpenGLVideoRenderer::consumeSeekDeltaRequest(double& delta_seconds) { return impl_->consumeSeekDeltaRequest(delta_seconds); }
-bool OpenGLVideoRenderer::consumeVolumeChangeRequest(float& volume) { return impl_->consumeVolumeChangeRequest(volume); }
-bool OpenGLVideoRenderer::consumeSpeedChangeRequest(double& speed_delta) { return impl_->consumeSpeedChangeRequest(speed_delta); }
-bool OpenGLVideoRenderer::consumeResetSpeedRequest() { return impl_->consumeResetSpeedRequest(); }
-bool OpenGLVideoRenderer::consumeToggleSubtitleRequest() { return impl_->consumeToggleSubtitleRequest(); }
-bool OpenGLVideoRenderer::consumeSetABRepeatStartRequest() { return impl_->consumeSetABRepeatStartRequest(); }
-bool OpenGLVideoRenderer::consumeSetABRepeatEndRequest() { return impl_->consumeSetABRepeatEndRequest(); }
-bool OpenGLVideoRenderer::consumeClearABRepeatRequest() { return impl_->consumeClearABRepeatRequest(); }
-bool OpenGLVideoRenderer::consumeScreenshotRequest() { return impl_->consumeScreenshotRequest(); }
-bool OpenGLVideoRenderer::consumeStepFrameBackwardRequest() { return impl_->consumeStepFrameBackwardRequest(); }
-bool OpenGLVideoRenderer::consumeStepFrameForwardRequest() { return impl_->consumeStepFrameForwardRequest(); }
-bool OpenGLVideoRenderer::consumePreviousSubtitleTrackRequest() { return impl_->consumePreviousSubtitleTrackRequest(); }
-bool OpenGLVideoRenderer::consumeNextSubtitleTrackRequest() { return impl_->consumeNextSubtitleTrackRequest(); }
-bool OpenGLVideoRenderer::consumeSubtitleDelayChangeRequest(double& delta_seconds) { return impl_->consumeSubtitleDelayChangeRequest(delta_seconds); }
-bool OpenGLVideoRenderer::consumeAudioDelayChangeRequest(double& delta_seconds) { return impl_->consumeAudioDelayChangeRequest(delta_seconds); }
-bool OpenGLVideoRenderer::consumeNextChapterRequest() { return impl_->consumeNextChapterRequest(); }
-bool OpenGLVideoRenderer::consumePreviousChapterRequest() { return impl_->consumePreviousChapterRequest(); }
-bool OpenGLVideoRenderer::consumeNextItemRequest() { return impl_->consumeNextItemRequest(); }
-bool OpenGLVideoRenderer::consumePreviousItemRequest() { return impl_->consumePreviousItemRequest(); }
-bool OpenGLVideoRenderer::consumeOpenFileRequest(std::string& path) { return impl_->consumeOpenFileRequest(path); }
+bool OpenGLVideoRenderer::pollCommand(input::PlaybackCommand& command) { return impl_->pollCommand(command); }
 void OpenGLVideoRenderer::setOverlayState(double position, double duration, float volume, bool paused) { impl_->setOverlayState(position, duration, volume, paused); }
 void OpenGLVideoRenderer::setSubtitleClock(double subtitle_time_seconds) { impl_->setSubtitleClock(subtitle_time_seconds); }
 void OpenGLVideoRenderer::setSubtitleText(const std::string& text) { impl_->setSubtitleText(text); }

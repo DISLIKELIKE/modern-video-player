@@ -1,4 +1,5 @@
 #include "diagnostics/diagnostic_support.h"
+#include "platform/ascii_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -18,10 +19,7 @@ extern "C" {
 namespace vp::diagnostics {
 
 std::string toLower(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return value;
+    return platform::toLowerAscii(std::move(value));
 }
 
 std::string extensionFromPath(const std::string& path) {

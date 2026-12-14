@@ -332,17 +332,15 @@ bool D3D11VideoRenderer::Impl::resizeSwapChainLocked(int width, int height, DXGI
 }
 
 
-bool D3D11VideoRenderer::Impl::createShaders() {
-    static const char* kVideoVs = R"(
+namespace {
+
+constexpr const char* kVideoVs = R"(
 struct VSIn { float2 pos : POSITION; float2 uv : TEXCOORD0; };
 struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 VSOut main(VSIn input) { VSOut output; output.pos = float4(input.pos, 0.0, 1.0); output.uv = input.uv; return output; }
 )";
-    static const char* kYuv420Ps = R"(
-cbuffer ColorMatrix : register(b0) { float4 coeffR; float4 coeffG; float4 coeffB; float4 colorConfig0; };
-Texture2D texY : register(t0); Texture2D texU : register(t1); Texture2D texV : register(t2); SamplerState samp : register(s0);
-struct PSIn { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-
+// Color pipeline shared by both YUV pixel shaders; only texture bindings and sampling differ.
+constexpr const char* kVideoPsCommon = R"(
 float3 decodeGamma22(float3 value) {
     return pow(max(value, float3(0.0, 0.0, 0.0)), float3(2.2, 2.2, 2.2));
 }
@@ -411,7 +409,13 @@ float3 postProcessRgb(float3 encodedRgb) {
     }
     return saturate(linearized ? encodeGamma22(working) : working);
 }
-
+)";
+const std::string& yuv420PixelShaderSource() {
+    static const std::string source = std::string(R"(
+cbuffer ColorMatrix : register(b0) { float4 coeffR; float4 coeffG; float4 coeffB; float4 colorConfig0; };
+Texture2D texY : register(t0); Texture2D texU : register(t1); Texture2D texV : register(t2); SamplerState samp : register(s0);
+struct PSIn { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+)") + kVideoPsCommon + R"(
 float4 main(PSIn input) : SV_Target {
     float y = texY.Sample(samp, input.uv).r;
     float u = texU.Sample(samp, input.uv).r;
@@ -420,80 +424,14 @@ float4 main(PSIn input) : SV_Target {
     return float4(postProcessRgb(rgb), 1.0);
 }
 )";
-    static const char* kNv12Ps = R"(
+    return source;
+}
+const std::string& nv12PixelShaderSource() {
+    static const std::string source = std::string(R"(
 cbuffer ColorMatrix : register(b0) { float4 coeffR; float4 coeffG; float4 coeffB; float4 colorConfig0; };
 Texture2D texY : register(t0); Texture2D texUV : register(t1); SamplerState samp : register(s0);
 struct PSIn { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-
-float3 decodeGamma22(float3 value) {
-    return pow(max(value, float3(0.0, 0.0, 0.0)), float3(2.2, 2.2, 2.2));
-}
-
-float3 encodeGamma22(float3 value) {
-    return pow(max(value, float3(0.0, 0.0, 0.0)), float3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));
-}
-
-float3 decodePq(float3 value) {
-    const float m1 = 0.1593017578125;
-    const float m2 = 78.84375;
-    const float c1 = 0.8359375;
-    const float c2 = 18.8515625;
-    const float c3 = 18.6875;
-    float3 vp = pow(max(value, float3(0.0, 0.0, 0.0)), float3(1.0 / m2, 1.0 / m2, 1.0 / m2));
-    float3 num = max(vp - float3(c1, c1, c1), float3(0.0, 0.0, 0.0));
-    float3 den = max(float3(c2, c2, c2) - float3(c3, c3, c3) * vp, float3(1e-6, 1e-6, 1e-6));
-    return pow(num / den, float3(1.0 / m1, 1.0 / m1, 1.0 / m1));
-}
-
-float3 decodeHlg(float3 value) {
-    float3 lower = (value * value) / 3.0;
-    float3 upper = (exp((value - float3(0.55991073, 0.55991073, 0.55991073)) /
-                        float3(0.17883277, 0.17883277, 0.17883277)) +
-                    float3(0.28466892, 0.28466892, 0.28466892)) / 12.0;
-    return float3(value.x <= 0.5 ? lower.x : upper.x,
-                  value.y <= 0.5 ? lower.y : upper.y,
-                  value.z <= 0.5 ? lower.z : upper.z);
-}
-
-float3 bt2020ToBt709(float3 value) {
-    return float3(
-        1.6605 * value.r + (-0.1246) * value.g + (-0.0182) * value.b,
-        (-0.5876) * value.r + 1.1329 * value.g + (-0.1006) * value.b,
-        (-0.0728) * value.r + (-0.0083) * value.g + 1.1187 * value.b
-    );
-}
-
-float3 postProcessRgb(float3 encodedRgb) {
-    const int transferMode = (int)(colorConfig0.x + 0.5);
-    const int gamutMode = (int)(colorConfig0.y + 0.5);
-    const bool hdrOutputActive = colorConfig0.z >= 0.5;
-    float3 working = max(encodedRgb, float3(0.0, 0.0, 0.0));
-    bool linearized = false;
-
-    if (transferMode == 1) {
-        working = decodePq(working) * float3(10000.0 / 80.0, 10000.0 / 80.0, 10000.0 / 80.0);
-        linearized = true;
-    } else if (transferMode == 2) {
-        working = decodeHlg(working) * float3(1000.0 / 80.0, 1000.0 / 80.0, 1000.0 / 80.0);
-        linearized = true;
-    }
-
-    if ((gamutMode == 1 || hdrOutputActive) && !linearized) {
-        working = decodeGamma22(working);
-        linearized = true;
-    }
-    if (gamutMode == 1) {
-        working = max(bt2020ToBt709(working), float3(0.0, 0.0, 0.0));
-    }
-    if (hdrOutputActive) {
-        return max(working, float3(0.0, 0.0, 0.0));
-    }
-    if (transferMode != 0) {
-        working = working / (float3(1.0, 1.0, 1.0) + working);
-    }
-    return saturate(linearized ? encodeGamma22(working) : working);
-}
-
+)") + kVideoPsCommon + R"(
 float4 main(PSIn input) : SV_Target {
     float y = texY.Sample(samp, input.uv).r;
     float2 uv = texUV.Sample(samp, input.uv).rg;
@@ -501,16 +439,26 @@ float4 main(PSIn input) : SV_Target {
     return float4(postProcessRgb(rgb), 1.0);
 }
 )";
-    static const char* kColorVs = R"(
+    return source;
+}
+constexpr const char* kColorVs = R"(
 struct VSIn { float2 pos : POSITION; float4 color : COLOR0; };
 struct VSOut { float4 pos : SV_POSITION; float4 color : COLOR0; };
 VSOut main(VSIn input) { VSOut output; output.pos = float4(input.pos, 0.0, 1.0); output.color = input.color; return output; }
 )";
-    static const char* kColorPs = R"(
+constexpr const char* kColorPs = R"(
 struct PSIn { float4 pos : SV_POSITION; float4 color : COLOR0; };
 float4 main(PSIn input) : SV_Target { return input.color; }
 )";
 
+
+}  // namespace
+
+bool D3D11VideoRenderer::Impl::createShaders() {
+    return createVideoShaders() && createOverlayShaders() && createShaderBuffers();
+}
+
+bool D3D11VideoRenderer::Impl::createVideoShaders() {
     ComPtr<ID3DBlob> blob;
     if (FAILED(compileShader(kVideoVs, "main", "vs_4_0", blob)) ||
         FAILED(device_->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr,
@@ -525,16 +473,21 @@ float4 main(PSIn input) : SV_Target { return input.color; }
                                           video_input_layout_.GetAddressOf()))) {
         return false;
     }
-    if (FAILED(compileShader(kYuv420Ps, "main", "ps_4_0", blob)) ||
+    if (FAILED(compileShader(yuv420PixelShaderSource().c_str(), "main", "ps_4_0", blob)) ||
         FAILED(device_->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr,
                                           yuv420_pixel_shader_.GetAddressOf()))) {
         return false;
     }
-    if (FAILED(compileShader(kNv12Ps, "main", "ps_4_0", blob)) ||
+    if (FAILED(compileShader(nv12PixelShaderSource().c_str(), "main", "ps_4_0", blob)) ||
         FAILED(device_->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr,
                                           nv12_pixel_shader_.GetAddressOf()))) {
         return false;
     }
+    return true;
+}
+
+bool D3D11VideoRenderer::Impl::createOverlayShaders() {
+    ComPtr<ID3DBlob> blob;
     if (FAILED(compileShader(kColorVs, "main", "vs_4_0", blob)) ||
         FAILED(device_->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr,
                                            color_vertex_shader_.GetAddressOf()))) {
@@ -553,7 +506,10 @@ float4 main(PSIn input) : SV_Target { return input.color; }
                                           color_pixel_shader_.GetAddressOf()))) {
         return false;
     }
+    return true;
+}
 
+bool D3D11VideoRenderer::Impl::createShaderBuffers() {
     D3D11_BUFFER_DESC video_vb_desc{};
     video_vb_desc.ByteWidth = sizeof(VideoVertex) * 6;
     video_vb_desc.Usage = D3D11_USAGE_DYNAMIC;
@@ -678,123 +634,128 @@ bool D3D11VideoRenderer::Impl::updateHdrPresentationLocked(const AVFrame* frame)
     const bool content_hdr = frame && isHdrTransfer(frame->color_trc);
     const bool request_hdr = hdr_present_mode_ != D3D11HdrPresentMode::Off &&
                              (content_hdr || hdr_present_mode_ == D3D11HdrPresentMode::Force);
-    bool enable_hdr = false;
-    std::string decision = "not-evaluated";
     hdr_error_.clear();
 
-    if (hdr_present_mode_ == D3D11HdrPresentMode::Off) {
-        decision = "disabled-by-mode";
-    } else if (!output_binding_.binding_succeeded) {
-        decision = "display-binding-unavailable";
-    } else if (!output_binding_.hdr_output.probe_succeeded ||
-               !output_binding_.hdr_output.output_found ||
-               !output_binding_.hdr_output.has_output6) {
-        decision = "probe-unavailable";
-    } else if (!(output_binding_.hdr_output.advanced_color_active || output_binding_.hdr_output.hdr_active)) {
-        decision = "display-hdr-inactive";
-    } else if (!content_hdr && hdr_present_mode_ != D3D11HdrPresentMode::Force) {
-        decision = "sdr-content";
-    } else {
-        enable_hdr = true;
-        decision = hdr_present_mode_ == D3D11HdrPresentMode::Force ? "force-enabled" : "auto-enabled";
+    HdrPresentTarget target;
+    target.decision = evaluateHdrPresentDecision(content_hdr, target.enable);
+    if (target.enable) {
+        target.format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        target.color_space = DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
     }
-
-    DXGI_FORMAT desired_format = enable_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT
-                                            : DXGI_FORMAT_B8G8R8A8_UNORM;
-    DXGI_COLOR_SPACE_TYPE desired_color_space = enable_hdr
-        ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
-        : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-
-    auto ensure_swapchain_format = [&](DXGI_FORMAT format) -> bool {
-        if (current_swapchain_format_ == format) {
-            return true;
-        }
-        if (!resizeSwapChainLocked(width_.load(), height_.load(), format)) {
-            return false;
-        }
-        hdr_state_reload_count_.fetch_add(1);
-        return true;
-    };
-
-    if (!ensure_swapchain_format(desired_format)) {
-        hdr_error_ = "ResizeBuffers failed";
-        enable_hdr = false;
-        decision = "swapchain-resize-failed";
-        desired_format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        desired_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-        ensure_swapchain_format(desired_format);
-    }
-
-    if (!swap_chain3_) {
-        if (enable_hdr) {
-            hdr_error_ = "IDXGISwapChain3 unavailable";
-            enable_hdr = false;
-            decision = "swapchain3-unavailable";
-            desired_format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            desired_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-            ensure_swapchain_format(desired_format);
-        }
-    } else {
-        UINT color_space_support = 0;
-        const HRESULT support_hr = swap_chain3_->CheckColorSpaceSupport(desired_color_space, &color_space_support);
-        const bool present_supported = SUCCEEDED(support_hr) &&
-            (color_space_support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0;
-        if (!present_supported && enable_hdr) {
-            hdr_error_ = "CheckColorSpaceSupport failed";
-            enable_hdr = false;
-            decision = "swapchain-color-space-unsupported";
-            desired_format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            desired_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-            ensure_swapchain_format(desired_format);
-        }
-
-        if (SUCCEEDED(swap_chain3_->SetColorSpace1(desired_color_space))) {
-            current_output_color_space_ = desired_color_space;
-        } else if (enable_hdr) {
-            hdr_error_ = "SetColorSpace1 failed";
-            enable_hdr = false;
-            decision = "set-colorspace-failed";
-            desired_format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            desired_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-            ensure_swapchain_format(desired_format);
-            if (swap_chain3_) {
-                swap_chain3_->SetColorSpace1(desired_color_space);
-            }
-            current_output_color_space_ = desired_color_space;
-        }
-    }
-
-    hdr_metadata_available_ = false;
-    hdr_metadata_applied_ = false;
-    hdr_metadata_source_ = "none";
-    if (swap_chain4_) {
-        DXGI_HDR_METADATA_HDR10 hdr10_metadata{};
-        std::string metadata_source;
-        const bool metadata_available = enable_hdr &&
-            extractHdr10Metadata(frame, hdr10_metadata, metadata_source);
-        hdr_metadata_available_ = metadata_available;
-        hdr_metadata_source_ = metadata_available ? metadata_source : "none";
-        const HRESULT metadata_hr = metadata_available
-            ? swap_chain4_->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_HDR10,
-                                           sizeof(hdr10_metadata),
-                                           &hdr10_metadata)
-            : swap_chain4_->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
-        hdr_metadata_applied_ = metadata_available && SUCCEEDED(metadata_hr);
-        if (FAILED(metadata_hr) && enable_hdr && hdr_error_.empty()) {
-            hdr_error_ = "SetHDRMetaData failed";
-        }
-    } else if (enable_hdr) {
-        hdr_metadata_source_ = "swapchain4-unavailable";
-    }
+    applyHdrSwapChainLocked(target);
+    applyHdrMetadataLocked(frame, target.enable);
 
     hdr_present_requested_ = request_hdr;
-    hdr_present_active_ = enable_hdr;
+    hdr_present_active_ = target.enable;
     hdr_content_detected_ = content_hdr;
     hdr_output_advanced_color_active_ = output_binding_.hdr_output.advanced_color_active;
     hdr_output_hdr_active_ = output_binding_.hdr_output.hdr_active;
-    hdr_present_decision_ = decision;
+    hdr_present_decision_ = target.decision;
 
     return true;
+}
+
+/// 按模式、显示器绑定、HDR 探测和内容类型决定是否启用 HDR 呈现，返回决策原因。
+std::string D3D11VideoRenderer::Impl::evaluateHdrPresentDecision(bool content_hdr, bool& enable_hdr) const {
+    enable_hdr = false;
+    if (hdr_present_mode_ == D3D11HdrPresentMode::Off) {
+        return "disabled-by-mode";
+    }
+    if (!output_binding_.binding_succeeded) {
+        return "display-binding-unavailable";
+    }
+    if (!output_binding_.hdr_output.probe_succeeded ||
+        !output_binding_.hdr_output.output_found ||
+        !output_binding_.hdr_output.has_output6) {
+        return "probe-unavailable";
+    }
+    if (!(output_binding_.hdr_output.advanced_color_active || output_binding_.hdr_output.hdr_active)) {
+        return "display-hdr-inactive";
+    }
+    if (!content_hdr && hdr_present_mode_ != D3D11HdrPresentMode::Force) {
+        return "sdr-content";
+    }
+    enable_hdr = true;
+    return hdr_present_mode_ == D3D11HdrPresentMode::Force ? "force-enabled" : "auto-enabled";
+}
+
+bool D3D11VideoRenderer::Impl::ensureSwapChainFormatLocked(DXGI_FORMAT format) {
+    if (current_swapchain_format_ == format) {
+        return true;
+    }
+    if (!resizeSwapChainLocked(width_.load(), height_.load(), format)) {
+        return false;
+    }
+    hdr_state_reload_count_.fetch_add(1);
+    return true;
+}
+
+void D3D11VideoRenderer::Impl::fallbackToSdrLocked(HdrPresentTarget& target, const char* error, const char* decision) {
+    hdr_error_ = error;
+    target.enable = false;
+    target.decision = decision;
+    target.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    target.color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    ensureSwapChainFormatLocked(target.format);
+}
+
+/// 切换交换链格式与色彩空间；任一步失败时回退到 SDR 并记录原因。
+void D3D11VideoRenderer::Impl::applyHdrSwapChainLocked(HdrPresentTarget& target) {
+    if (!ensureSwapChainFormatLocked(target.format)) {
+        fallbackToSdrLocked(target, "ResizeBuffers failed", "swapchain-resize-failed");
+    }
+
+    if (!swap_chain3_) {
+        if (target.enable) {
+            fallbackToSdrLocked(target, "IDXGISwapChain3 unavailable", "swapchain3-unavailable");
+        }
+        return;
+    }
+
+    UINT color_space_support = 0;
+    const HRESULT support_hr = swap_chain3_->CheckColorSpaceSupport(target.color_space, &color_space_support);
+    const bool present_supported = SUCCEEDED(support_hr) &&
+        (color_space_support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0;
+    if (!present_supported && target.enable) {
+        fallbackToSdrLocked(target, "CheckColorSpaceSupport failed", "swapchain-color-space-unsupported");
+    }
+
+    if (SUCCEEDED(swap_chain3_->SetColorSpace1(target.color_space))) {
+        current_output_color_space_ = target.color_space;
+    } else if (target.enable) {
+        fallbackToSdrLocked(target, "SetColorSpace1 failed", "set-colorspace-failed");
+        if (swap_chain3_) {
+            swap_chain3_->SetColorSpace1(target.color_space);
+        }
+        current_output_color_space_ = target.color_space;
+    }
+}
+
+void D3D11VideoRenderer::Impl::applyHdrMetadataLocked(const AVFrame* frame, bool enable_hdr) {
+    hdr_metadata_available_ = false;
+    hdr_metadata_applied_ = false;
+    hdr_metadata_source_ = "none";
+    if (!swap_chain4_) {
+        if (enable_hdr) {
+            hdr_metadata_source_ = "swapchain4-unavailable";
+        }
+        return;
+    }
+    DXGI_HDR_METADATA_HDR10 hdr10_metadata{};
+    std::string metadata_source;
+    const bool metadata_available = enable_hdr &&
+        extractHdr10Metadata(frame, hdr10_metadata, metadata_source);
+    hdr_metadata_available_ = metadata_available;
+    hdr_metadata_source_ = metadata_available ? metadata_source : "none";
+    const HRESULT metadata_hr = metadata_available
+        ? swap_chain4_->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_HDR10,
+                                       sizeof(hdr10_metadata),
+                                       &hdr10_metadata)
+        : swap_chain4_->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
+    hdr_metadata_applied_ = metadata_available && SUCCEEDED(metadata_hr);
+    if (FAILED(metadata_hr) && enable_hdr && hdr_error_.empty()) {
+        hdr_error_ = "SetHDRMetaData failed";
+    }
 }
 
 ID2D1Bitmap1* D3D11VideoRenderer::Impl::getCachedSubtitleBitmap(const subtitle::SubtitleBitmap& bitmap) {
@@ -1222,38 +1183,52 @@ bool D3D11VideoRenderer::Impl::renderLocked() {
     const float clear_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     context_->ClearRenderTargetView(render_target_view_.Get(), clear_color);
 
-    if (frame_available_ && current_frame_) {
-        const SDL_Rect dst = computeRenderRect(width_.load(), height_.load(), current_frame_->width, current_frame_->height);
-        const float left = (static_cast<float>(dst.x) / static_cast<float>(std::max(1, width_.load()))) * 2.0f - 1.0f;
-        const float right = (static_cast<float>(dst.x + dst.w) / static_cast<float>(std::max(1, width_.load()))) * 2.0f - 1.0f;
-        const float top = 1.0f - (static_cast<float>(dst.y) / static_cast<float>(std::max(1, height_.load()))) * 2.0f;
-        const float bottom = 1.0f - (static_cast<float>(dst.y + dst.h) / static_cast<float>(std::max(1, height_.load()))) * 2.0f;
-        const VideoVertex vertices[] = {{left, top, 0.0f, 0.0f}, {right, top, 1.0f, 0.0f}, {left, bottom, 0.0f, 1.0f},
-                                        {left, bottom, 0.0f, 1.0f}, {right, top, 1.0f, 0.0f}, {right, bottom, 1.0f, 1.0f}};
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (SUCCEEDED(context_->Map(video_vertex_buffer_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-            std::memcpy(mapped.pData, vertices, sizeof(vertices));
-            context_->Unmap(video_vertex_buffer_.Get(), 0);
-            const UINT stride = sizeof(VideoVertex);
-            const UINT offset = 0;
-            context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            context_->IASetInputLayout(video_input_layout_.Get());
-            context_->IASetVertexBuffers(0, 1, video_vertex_buffer_.GetAddressOf(), &stride, &offset);
-            context_->VSSetShader(video_vertex_shader_.Get(), nullptr, 0);
-            context_->PSSetSamplers(0, 1, sampler_state_.GetAddressOf());
-            const bool bound = current_frame_->format == AV_PIX_FMT_D3D11
-                ? bindNativeFrameLocked(current_frame_, hdr_present_active_)
-                : bindSoftwareFrameLocked(current_frame_, hdr_present_active_);
-            if (bound) {
-                context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
-                context_->Draw(6, 0);
-                ID3D11ShaderResourceView* null_srvs[] = {nullptr, nullptr, nullptr};
-                context_->PSSetShaderResources(0, 3, null_srvs);
-            }
+    drawVideoFrameLocked();
+    const ControlLayout layout = computeControlLayout(width_.load(), height_.load());
+    drawControlOverlayLocked(layout);
+    context_->OMSetRenderTargets(0, nullptr, nullptr);
+    context_->Flush();
+    drawSubtitleLocked(layout);
+    return presentSwapChainLocked();
+}
+
+void D3D11VideoRenderer::Impl::drawVideoFrameLocked() {
+    if (!frame_available_ || !current_frame_) {
+        return;
+    }
+    const SDL_Rect dst = computeRenderRect(width_.load(), height_.load(), current_frame_->width, current_frame_->height);
+    const float left = (static_cast<float>(dst.x) / static_cast<float>(std::max(1, width_.load()))) * 2.0f - 1.0f;
+    const float right = (static_cast<float>(dst.x + dst.w) / static_cast<float>(std::max(1, width_.load()))) * 2.0f - 1.0f;
+    const float top = 1.0f - (static_cast<float>(dst.y) / static_cast<float>(std::max(1, height_.load()))) * 2.0f;
+    const float bottom = 1.0f - (static_cast<float>(dst.y + dst.h) / static_cast<float>(std::max(1, height_.load()))) * 2.0f;
+    const VideoVertex vertices[] = {{left, top, 0.0f, 0.0f}, {right, top, 1.0f, 0.0f}, {left, bottom, 0.0f, 1.0f},
+                                    {left, bottom, 0.0f, 1.0f}, {right, top, 1.0f, 0.0f}, {right, bottom, 1.0f, 1.0f}};
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(context_->Map(video_vertex_buffer_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        std::memcpy(mapped.pData, vertices, sizeof(vertices));
+        context_->Unmap(video_vertex_buffer_.Get(), 0);
+        const UINT stride = sizeof(VideoVertex);
+        const UINT offset = 0;
+        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context_->IASetInputLayout(video_input_layout_.Get());
+        context_->IASetVertexBuffers(0, 1, video_vertex_buffer_.GetAddressOf(), &stride, &offset);
+        context_->VSSetShader(video_vertex_shader_.Get(), nullptr, 0);
+        context_->PSSetSamplers(0, 1, sampler_state_.GetAddressOf());
+        const bool bound = current_frame_->format == AV_PIX_FMT_D3D11
+            ? bindNativeFrameLocked(current_frame_, hdr_present_active_)
+            : bindSoftwareFrameLocked(current_frame_, hdr_present_active_);
+        if (bound) {
+            context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+            context_->Draw(6, 0);
+            ID3D11ShaderResourceView* null_srvs[] = {nullptr, nullptr, nullptr};
+            context_->PSSetShaderResources(0, 3, null_srvs);
         }
     }
+}
+
+/// 绘制底部控制条：拖动进度条或音量条时显示预览值。
+void D3D11VideoRenderer::Impl::drawControlOverlayLocked(const ControlLayout& layout) {
     std::vector<ColorVertex> overlay_vertices;
-    const ControlLayout layout = computeControlLayout(width_.load(), height_.load());
     double progress = 0.0;
     const double duration = overlay_duration_.load();
     if (duration > 0.0) {
@@ -1267,7 +1242,7 @@ bool D3D11VideoRenderer::Impl::renderLocked() {
             progress = seek_preview_ratio_;
         }
         if (dragging_volume_) {
-            volume = requested_volume_;
+            volume = drag_volume_;
         }
     }
     progress = clampRatio(progress);
@@ -1304,11 +1279,10 @@ bool D3D11VideoRenderer::Impl::renderLocked() {
             context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
         }
     }
+}
 
-    context_->OMSetRenderTargets(0, nullptr, nullptr);
-    context_->Flush();
-    drawSubtitleLocked(layout);
-
+/// 呈现交换链并统计耗时；检测到设备移除或重置时标记设备丢失。
+bool D3D11VideoRenderer::Impl::presentSwapChainLocked() {
     const auto present_start = std::chrono::steady_clock::now();
     HRESULT hr = swap_chain_->Present(1, 0);
     const uint64_t presents = present_count_.fetch_add(1) + 1;
@@ -1345,28 +1319,7 @@ void D3D11VideoRenderer::present() { impl_->present(); }
 void D3D11VideoRenderer::clear() { impl_->clear(); }
 void D3D11VideoRenderer::handleEvents() { impl_->handleEvents(); }
 bool D3D11VideoRenderer::shouldQuit() const { return impl_->shouldQuit(); }
-bool D3D11VideoRenderer::consumeTogglePauseRequest() { return impl_->consumeTogglePauseRequest(); }
-bool D3D11VideoRenderer::consumeSeekRequest(double& normalized_position) { return impl_->consumeSeekRequest(normalized_position); }
-bool D3D11VideoRenderer::consumeSeekDeltaRequest(double& delta_seconds) { return impl_->consumeSeekDeltaRequest(delta_seconds); }
-bool D3D11VideoRenderer::consumeVolumeChangeRequest(float& volume) { return impl_->consumeVolumeChangeRequest(volume); }
-bool D3D11VideoRenderer::consumeSpeedChangeRequest(double& speed_delta) { return impl_->consumeSpeedChangeRequest(speed_delta); }
-bool D3D11VideoRenderer::consumeResetSpeedRequest() { return impl_->consumeResetSpeedRequest(); }
-bool D3D11VideoRenderer::consumeToggleSubtitleRequest() { return impl_->consumeToggleSubtitleRequest(); }
-bool D3D11VideoRenderer::consumeSetABRepeatStartRequest() { return impl_->consumeSetABRepeatStartRequest(); }
-bool D3D11VideoRenderer::consumeSetABRepeatEndRequest() { return impl_->consumeSetABRepeatEndRequest(); }
-bool D3D11VideoRenderer::consumeClearABRepeatRequest() { return impl_->consumeClearABRepeatRequest(); }
-bool D3D11VideoRenderer::consumeScreenshotRequest() { return impl_->consumeScreenshotRequest(); }
-bool D3D11VideoRenderer::consumeStepFrameBackwardRequest() { return impl_->consumeStepFrameBackwardRequest(); }
-bool D3D11VideoRenderer::consumeStepFrameForwardRequest() { return impl_->consumeStepFrameForwardRequest(); }
-bool D3D11VideoRenderer::consumePreviousSubtitleTrackRequest() { return impl_->consumePreviousSubtitleTrackRequest(); }
-bool D3D11VideoRenderer::consumeNextSubtitleTrackRequest() { return impl_->consumeNextSubtitleTrackRequest(); }
-bool D3D11VideoRenderer::consumeSubtitleDelayChangeRequest(double& delta_seconds) { return impl_->consumeSubtitleDelayChangeRequest(delta_seconds); }
-bool D3D11VideoRenderer::consumeAudioDelayChangeRequest(double& delta_seconds) { return impl_->consumeAudioDelayChangeRequest(delta_seconds); }
-bool D3D11VideoRenderer::consumeNextChapterRequest() { return impl_->consumeNextChapterRequest(); }
-bool D3D11VideoRenderer::consumePreviousChapterRequest() { return impl_->consumePreviousChapterRequest(); }
-bool D3D11VideoRenderer::consumeNextItemRequest() { return impl_->consumeNextItemRequest(); }
-bool D3D11VideoRenderer::consumePreviousItemRequest() { return impl_->consumePreviousItemRequest(); }
-bool D3D11VideoRenderer::consumeOpenFileRequest(std::string& path) { return impl_->consumeOpenFileRequest(path); }
+bool D3D11VideoRenderer::pollCommand(input::PlaybackCommand& command) { return impl_->pollCommand(command); }
 void D3D11VideoRenderer::setOverlayState(double position, double duration, float volume, bool paused) { impl_->setOverlayState(position, duration, volume, paused); }
 void D3D11VideoRenderer::setSubtitleClock(double subtitle_time_seconds) { impl_->setSubtitleClock(subtitle_time_seconds); }
 void D3D11VideoRenderer::setSubtitleText(const std::string& text) { impl_->setSubtitleText(text); }
