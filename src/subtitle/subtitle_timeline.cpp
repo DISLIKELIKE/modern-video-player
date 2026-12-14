@@ -7,8 +7,10 @@ namespace vp::subtitle {
 
 namespace {
 
+// Half-open so the next item wins at a shared boundary; zero-length items still match at their start.
 bool isWithinSubtitleRange(const SubtitleItem& item, double position_seconds) {
-    return position_seconds >= item.start_seconds && position_seconds <= item.end_seconds;
+    return position_seconds >= item.start_seconds &&
+           (position_seconds < item.end_seconds || position_seconds == item.start_seconds);
 }
 
 }  // namespace

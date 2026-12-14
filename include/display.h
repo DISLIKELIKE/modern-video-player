@@ -144,6 +144,7 @@ private:
     std::atomic<bool> minimized_{false};
     std::atomic<bool> renderer_reset_requested_{false};
     std::atomic<bool> texture_reset_requested_{false};
+    std::atomic<bool> overlay_redraw_requested_{false};
     std::atomic<bool> fullscreen_toggle_requested_{false};
     std::atomic<int64_t> last_fullscreen_toggle_request_ms_{0};
     std::thread::id event_thread_id_{};

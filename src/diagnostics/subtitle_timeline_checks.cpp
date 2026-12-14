@@ -28,11 +28,16 @@ std::vector<subtitle::SubtitleItem> sortSubtitleItems(std::vector<subtitle::Subt
     return items;
 }
 
+bool isActiveByScan(const subtitle::SubtitleItem& item, double position_seconds) {
+    return position_seconds >= item.start_seconds &&
+           (position_seconds < item.end_seconds || position_seconds == item.start_seconds);
+}
+
 int resolveSubtitleIndexByScan(const std::vector<subtitle::SubtitleItem>& items, double position_seconds) {
     int resolved_index = -1;
     for (size_t i = 0; i < items.size(); ++i) {
         const subtitle::SubtitleItem& item = items[i];
-        if (position_seconds >= item.start_seconds && position_seconds <= item.end_seconds) {
+        if (isActiveByScan(item, position_seconds)) {
             resolved_index = static_cast<int>(i);
         }
     }
@@ -44,7 +49,7 @@ std::vector<int> resolveActiveSubtitleIndicesByScan(const std::vector<subtitle::
     std::vector<int> active_indices;
     for (size_t i = 0; i < items.size(); ++i) {
         const subtitle::SubtitleItem& item = items[i];
-        if (position_seconds >= item.start_seconds && position_seconds <= item.end_seconds) {
+        if (isActiveByScan(item, position_seconds)) {
             active_indices.push_back(static_cast<int>(i));
         }
     }

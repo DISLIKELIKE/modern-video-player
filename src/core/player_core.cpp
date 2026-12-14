@@ -431,6 +431,10 @@ void PlayerCore::play() {
         transitionRunState(RunState::Running, "play resume");
         applyResumePlaybackSideEffects("play resume");
         publishPlaybackStateFromInternalState("play resume");
+        if (render_overlay_sink_ && demuxer_) {
+            render_overlay_sink_->setOverlayState(position_.load(), demuxer_->getMediaInfo().duration,
+                                                  volume_.load(), false);
+        }
         return;
     }
     if (snapshot.run_state == RunState::Running || snapshot.run_state == RunState::Starting) {
@@ -457,6 +461,11 @@ void PlayerCore::pause() {
     applyPausePlaybackSideEffects("pause requested");
     transitionRunState(RunState::Paused, "pause completed");
     publishPlaybackStateFromInternalState("pause completed");
+    // Renderers learn the paused flag per frame; no frame follows a pause, so push it now.
+    if (render_overlay_sink_ && demuxer_) {
+        render_overlay_sink_->setOverlayState(position_.load(), demuxer_->getMediaInfo().duration,
+                                              volume_.load(), true);
+    }
 }
 
 /// 停止生产/消费线程并清空管线，同时把媒体位置复位到开头。

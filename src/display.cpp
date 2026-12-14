@@ -992,7 +992,8 @@ void Display::renderLoop() {
                 return !render_running_.load() || pending_frame_ready_ ||
                        fullscreen_toggle_requested_.load() ||
                        renderer_reset_requested_.load() ||
-                       texture_reset_requested_.load();
+                       texture_reset_requested_.load() ||
+                       overlay_redraw_requested_.load();
             });
             if (!render_running_.load()) {
                 break;
@@ -1029,8 +1030,8 @@ void Display::renderLoop() {
             continue;
         }
 
-        const bool redraw_requested =
-            renderer_reset_requested_.load() || texture_reset_requested_.load();
+        const bool redraw_requested = overlay_redraw_requested_.exchange(false) ||
+                                      renderer_reset_requested_.load() || texture_reset_requested_.load();
 
         PendingVideoFrame* frame_to_render = nullptr;
         if (have_new_frame) {
@@ -1228,8 +1229,17 @@ void Display::setOverlayState(double position, double duration, float volume, bo
 }
 
 void Display::setSubtitleText(const std::string& text) {
-    std::lock_guard<std::mutex> lock(subtitle_mutex_);
-    subtitle_text_ = text;
+    {
+        std::lock_guard<std::mutex> lock(subtitle_mutex_);
+        if (subtitle_text_ == text) {
+            return;
+        }
+        subtitle_text_ = text;
+    }
+    // overlay_paused_ is only refreshed per rendered frame, so it is stale right after pausing.
+    LOG_DEBUG("[SDL渲染][字幕重绘] 字幕内容变化，请求用上一帧重绘；结果=已请求");
+    overlay_redraw_requested_.store(true);
+    render_queue_cv_.notify_one();
 }
 
 void Display::setHotkeyManager(const input::HotkeyManager& hotkey_manager) {

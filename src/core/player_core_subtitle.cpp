@@ -140,6 +140,8 @@ void PlayerCore::setEmbeddedSubtitles(std::vector<subtitle::SubtitleItem> subtit
     if (render_overlay_sink_) {
         render_overlay_sink_->setSubtitleItems({});
     }
+    // Recompute now: while paused no new frame arrives to refresh the overlay.
+    updateSubtitleOverlay(position_.load());
     updateSubtitleTrackOverlayState();
     LOG_INFO("Embedded subtitle track attached: path=" << subtitle_path << ", entries=" << subtitle_count);
 }
@@ -185,6 +187,7 @@ void PlayerCore::setExternalSubtitles(std::vector<subtitle::SubtitleItem> subtit
     if (render_overlay_sink_) {
         render_overlay_sink_->setSubtitleItems({});
     }
+    updateSubtitleOverlay(position_.load());
     LOG_INFO("Subtitle track attached: path=" << subtitle_path << ", entries=" << subtitle_count);
 }
 
